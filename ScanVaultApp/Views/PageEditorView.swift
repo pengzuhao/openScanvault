@@ -23,6 +23,8 @@ struct PageEditorView: View {
     @State private var previewImage: UIImage?
     @State private var showCropControls = false
     @State private var copiedOCR = false
+    @State private var isRunningOCR = false
+    @State private var localError: String?
 
     init(
         documentID: UUID,
@@ -120,9 +122,15 @@ struct PageEditorView: View {
                         Button {
                             Task { await runPageOCR() }
                         } label: {
-                            Label("OCR", systemImage: "text.viewfinder")
+                            if isRunningOCR {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Label("OCR", systemImage: "text.viewfinder")
+                            }
                         }
                         .buttonStyle(.bordered)
+                        .disabled(isRunningOCR || viewModel.isBusy)
                     }
 
                     if showCropControls {
@@ -152,11 +160,16 @@ struct PageEditorView: View {
                             Button {
                                 UIPasteboard.general.string = ocrText
                                 copiedOCR = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(2))
+                                    copiedOCR = false
+                                }
                             } label: {
                                 Label(copiedOCR ? "Copied" : "Copy", systemImage: copiedOCR ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.medium))
                             }
                             .buttonStyle(.bordered)
+                            .tint(copiedOCR ? .green : .accentColor)
                         }
                         .padding(.horizontal)
                     }
@@ -181,12 +194,24 @@ struct PageEditorView: View {
                                 rotationQuarterTurns: rotationTurns
                             ) {
                                 onDocumentUpdated(updated)
+                                viewModel.showStatus("Page saved")
+                                dismiss()
+                            } else {
+                                localError = viewModel.errorMessage ?? "Could not save page changes."
                             }
-                            dismiss()
                         }
                     }
                     .fontWeight(.semibold)
+                    .disabled(isRunningOCR || viewModel.isBusy)
                 }
+            }
+            .alert("Error", isPresented: Binding(
+                get: { localError != nil },
+                set: { if !$0 { localError = nil } }
+            )) {
+                Button("OK", role: .cancel) { localError = nil }
+            } message: {
+                Text(localError ?? "")
             }
             .task(id: renderKey) {
                 previewImage = await viewModel.renderPreview(
@@ -219,6 +244,11 @@ struct PageEditorView: View {
     }
 
     private func runPageOCR() async {
+        guard !isRunningOCR else { return }
+        isRunningOCR = true
+        copiedOCR = false
+        defer { isRunningOCR = false }
+
         // Persist current filter/crop/rotation before running OCR so Vision sees the enhanced page.
         if let updated = await viewModel.updatePage(
             documentID: documentID,
@@ -232,6 +262,11 @@ struct PageEditorView: View {
         let ocrPage = ocrDoc.pages.first(where: { $0.id == initialPage.id }) {
             ocrText = ocrPage.ocrText
             onDocumentUpdated(ocrDoc)
+            if ocrPage.ocrText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                localError = "No readable text was detected on this page."
+            }
+        } else {
+            localError = viewModel.errorMessage ?? "OCR failed for this page."
         }
     }
 }

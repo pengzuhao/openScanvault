@@ -12,7 +12,7 @@ DERIVED_DATA := .build/DerivedData
 
 test:
 	@echo "==> Running ScanVaultCore Swift 6 unit tests (DEVELOPER_DIR=$(DEVELOPER_DIR))"
-	cd $(CORE_PKG) && swift test
+	cd $(CORE_PKG) && swift test -Xswiftc -warnings-as-errors
 
 build-sim:
 	@echo "==> Building ScanVault iOS Simulator target (DEVELOPER_DIR=$(DEVELOPER_DIR))"
@@ -24,6 +24,7 @@ build-sim:
 		-destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath $(DERIVED_DATA) \
 		CODE_SIGNING_ALLOWED=NO \
+		SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
 		build
 
 clean:

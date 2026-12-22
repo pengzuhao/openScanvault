@@ -187,7 +187,13 @@ public actor VaultStore {
             notes: notes
         )
         manifest.documents.append(doc)
-        try persist()
+        do {
+            try persist()
+        } catch {
+            manifest.documents.removeAll { $0.id == docID }
+            try? fileManager.removeItem(at: docDir)
+            throw error
+        }
         return doc
     }
 
@@ -235,12 +241,17 @@ public actor VaultStore {
         guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
             throw VaultStoreError.documentNotFound(id)
         }
-        manifest.documents.remove(at: idx)
+        let removed = manifest.documents.remove(at: idx)
+        do {
+            try persist()
+        } catch {
+            manifest.documents.insert(removed, at: idx)
+            throw error
+        }
         let docDir = documentPagesDirectory(documentID: id)
         if fileManager.fileExists(atPath: docDir.path) {
-            try fileManager.removeItem(at: docDir)
+            try? fileManager.removeItem(at: docDir)
         }
-        try persist()
     }
 
     // MARK: - Pages
@@ -336,20 +347,42 @@ public actor VaultStore {
             throw VaultStoreError.pageNotFound(pageID)
         }
         let removed = manifest.documents[docIdx].pages.remove(at: pageIdx)
+        let previousUpdatedAt = manifest.documents[docIdx].updatedAt
+        manifest.documents[docIdx].updatedAt = Date()
+        do {
+            try persist()
+        } catch {
+            manifest.documents[docIdx].pages.insert(removed, at: pageIdx)
+            manifest.documents[docIdx].updatedAt = previousUpdatedAt
+            throw error
+        }
         let fileURL = imageURL(for: removed, in: documentID)
         if fileManager.fileExists(atPath: fileURL.path) {
-            try fileManager.removeItem(at: fileURL)
+            try? fileManager.removeItem(at: fileURL)
         }
-        manifest.documents[docIdx].updatedAt = Date()
-        try persist()
         return manifest.documents[docIdx]
     }
 
     // MARK: - Page Images & PDF Export Inputs
 
     public func imageURL(for page: ScannedPage, in documentID: UUID) -> URL {
-        documentPagesDirectory(documentID: documentID)
-            .appendingPathComponent(page.imageFileName, isDirectory: false)
+        // Strip any path components to prevent path traversal from untrusted manifest data.
+        let safeFileName = Self.safePageFileName(page.imageFileName, fallbackPageID: page.id)
+        return documentPagesDirectory(documentID: documentID)
+            .appendingPathComponent(safeFileName, isDirectory: false)
+    }
+
+    public static func safePageFileName(_ raw: String, fallbackPageID: UUID) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else {
+            return "\(fallbackPageID.uuidString).jpg"
+        }
+        let base = (trimmed as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty || base == "." || base == ".." || base.contains("/") || base.contains("\\") {
+            return "\(fallbackPageID.uuidString).jpg"
+        }
+        return base
     }
 
     public func loadPageImageData(documentID: UUID, pageID: UUID) throws -> Data {

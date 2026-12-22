@@ -5,10 +5,11 @@ import UIKit
 /// Displays offline-extracted OCR text across all pages with one-tap clipboard copy.
 struct OCRTextSheetView: View {
     let document: ScannedDocument
+    var isBusy: Bool = false
     let onReRunOCR: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var copiedNotice = false
+    @State private var copiedTarget: String? = nil
     @State private var filterText = ""
 
     private var combinedText: String {
@@ -18,7 +19,16 @@ struct OCRTextSheetView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if combinedText.isEmpty {
+                if isBusy {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.large)
+                        Text("Running offline Vision OCR…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if combinedText.isEmpty {
                     ContentUnavailableView {
                         Label("No OCR Text Yet", systemImage: "text.viewfinder")
                     } description: {
@@ -26,20 +36,20 @@ struct OCRTextSheetView: View {
                     } actions: {
                         Button("Extract Text Now", action: onReRunOCR)
                             .buttonStyle(.borderedProminent)
+                            .disabled(document.pages.isEmpty || isBusy)
                     }
                 } else {
                     List {
                         Section {
                             Button {
-                                UIPasteboard.general.string = combinedText
-                                copiedNotice = true
+                                copyToClipboard(combinedText, target: "all")
                             } label: {
                                 Label(
-                                    copiedNotice ? "Copied All Text to Clipboard" : "Copy All Extracted Text",
-                                    systemImage: copiedNotice ? "checkmark.circle.fill" : "doc.on.doc"
+                                    copiedTarget == "all" ? "Copied All Text to Clipboard" : "Copy All Extracted Text",
+                                    systemImage: copiedTarget == "all" ? "checkmark.circle.fill" : "doc.on.doc"
                                 )
                             }
-                            .tint(copiedNotice ? .green : .accentColor)
+                            .tint(copiedTarget == "all" ? .green : .accentColor)
                         }
 
                         ForEach(Array(document.pages.enumerated()), id: \.element.id) { index, page in
@@ -53,13 +63,17 @@ struct OCRTextSheetView: View {
                                         Text(pageText)
                                             .textSelection(.enabled)
                                             .font(.body)
+                                        let pageKey = "page-\(page.id.uuidString)"
                                         Button {
-                                            UIPasteboard.general.string = pageText
-                                            copiedNotice = true
+                                            copyToClipboard(pageText, target: pageKey)
                                         } label: {
-                                            Label("Copy Page \(index + 1)", systemImage: "doc.on.doc")
-                                                .font(.caption)
+                                            Label(
+                                                copiedTarget == pageKey ? "Copied Page \(index + 1)" : "Copy Page \(index + 1)",
+                                                systemImage: copiedTarget == pageKey ? "checkmark.circle.fill" : "doc.on.doc"
+                                            )
+                                            .font(.caption)
                                         }
+                                        .tint(copiedTarget == pageKey ? .green : .accentColor)
                                     }
                                 }
                             }
@@ -73,10 +87,22 @@ struct OCRTextSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Re-run OCR", action: onReRunOCR)
+                        .disabled(document.pages.isEmpty || isBusy)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    private func copyToClipboard(_ text: String, target: String) {
+        UIPasteboard.general.string = text
+        copiedTarget = target
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedTarget == target {
+                copiedTarget = nil
             }
         }
     }

@@ -18,9 +18,11 @@ struct DocumentDetailView: View {
     @State private var selectedPageSize: PDFPageSize = .a4
     @State private var editMode: EditMode = .inactive
     @State private var thumbnails: [UUID: UIImage] = [:]
+    @State private var pendingDeletePageID: UUID?
 
     var body: some View {
-        List {
+        ZStack {
+            List {
             // Document summary & metadata section
             Section {
                 VStack(alignment: .leading, spacing: 8) {
@@ -60,6 +62,7 @@ struct DocumentDetailView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(viewModel.isBusy)
 
                         Menu {
                             Button("Export A4 PDF") { exportAndShare(pageSize: .a4) }
@@ -70,7 +73,7 @@ struct DocumentDetailView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(document.pages.isEmpty)
+                        .disabled(document.pages.isEmpty || viewModel.isBusy)
                     }
                     .padding(.top, 4)
                 }
@@ -108,7 +111,7 @@ struct DocumentDetailView: View {
                                     .foregroundStyle(.tertiary)
                             }
                         }
-                        .task(id: "\(page.id)-\(page.filter.rawValue)-\(page.rotationQuarterTurns)-\(page.cropRect.x)-\(page.cropRect.width)") {
+                        .task(id: "\(page.id)-\(page.filter.rawValue)-\(page.rotationQuarterTurns)-\(page.cropRect.x)-\(page.cropRect.y)-\(page.cropRect.width)-\(page.cropRect.height)") {
                             if let img = await viewModel.renderPreview(
                                 documentID: document.id,
                                 page: page,
@@ -117,9 +120,15 @@ struct DocumentDetailView: View {
                                 thumbnails[page.id] = img
                             }
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingDeletePageID = page.id
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
                     }
                     .onMove(perform: movePages)
-                    .onDelete(perform: deletePages)
                 }
             } header: {
                 HStack {
@@ -137,8 +146,27 @@ struct DocumentDetailView: View {
             }
         }
         .environment(\.editMode, $editMode)
+
+        if viewModel.isBusy {
+            Color.black.opacity(0.18)
+                .ignoresSafeArea()
+            VStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(viewModel.busyMessage.isEmpty ? "Working…" : viewModel.busyMessage)
+                    .font(.subheadline.weight(.medium))
+            }
+            .padding(20)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+        }
         .navigationTitle(document.title)
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if let latest = await viewModel.document(id: document.id) {
+                document = latest
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -158,14 +186,17 @@ struct DocumentDetailView: View {
                         Task {
                             if let updated = await viewModel.runOCRForAllPages(documentID: document.id) {
                                 document = updated
+                                viewModel.showStatus("OCR updated")
                             }
                         }
                     } label: {
                         Label("Run OCR on All Pages", systemImage: "text.viewfinder")
                     }
+                    .disabled(document.pages.isEmpty)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .disabled(viewModel.isBusy)
 
                 PhotosPicker(
                     selection: $photoPickerItems,
@@ -174,11 +205,13 @@ struct DocumentDetailView: View {
                 ) {
                     Image(systemName: "photo.badge.plus")
                 }
+                .disabled(viewModel.isBusy)
             }
         }
         .onChange(of: photoPickerItems) { _, newItems in
             guard !newItems.isEmpty else { return }
             Task {
+                viewModel.beginLoading(message: "Loading \(newItems.count) photo(s)…")
                 var images: [Data] = []
                 for item in newItems {
                     if let data = try? await item.loadTransferable(type: Data.self) {
@@ -186,10 +219,42 @@ struct DocumentDetailView: View {
                     }
                 }
                 photoPickerItems = []
+                if images.isEmpty {
+                    viewModel.endLoading()
+                    viewModel.errorMessage = "Could not read the selected photo(s). Please try another image."
+                    return
+                }
                 if let updated = await viewModel.appendPages(to: document.id, images: images) {
                     document = updated
+                    viewModel.showStatus("Added \(images.count) page(s)")
                 }
             }
+        }
+        .confirmationDialog(
+            "Delete Page?",
+            isPresented: Binding(
+                get: { pendingDeletePageID != nil },
+                set: { if !$0 { pendingDeletePageID = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Page", role: .destructive) {
+                if let pageID = pendingDeletePageID {
+                    pendingDeletePageID = nil
+                    Task {
+                        if let updated = await viewModel.deletePage(documentID: document.id, pageID: pageID) {
+                            document = updated
+                            thumbnails.removeValue(forKey: pageID)
+                            viewModel.showStatus("Page deleted")
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeletePageID = nil
+            }
+        } message: {
+            Text("This permanently removes this page from the document.")
         }
         .sheet(item: $editingPage) { page in
             let pageNum = (document.pages.firstIndex(where: { $0.id == page.id }) ?? 0) + 1
@@ -204,7 +269,7 @@ struct DocumentDetailView: View {
             }
         }
         .sheet(isPresented: $showingOCRSheet) {
-            OCRTextSheetView(document: document) {
+            OCRTextSheetView(document: document, isBusy: viewModel.isBusy) {
                 Task {
                     if let updated = await viewModel.runOCRForAllPages(documentID: document.id) {
                         document = updated
@@ -280,19 +345,8 @@ struct DocumentDetailView: View {
         }
     }
 
-    private func deletePages(at offsets: IndexSet) {
-        let idsToDelete = offsets.map { document.pages[$0].id }
-        Task {
-            for id in idsToDelete {
-                if let updated = await viewModel.deletePage(documentID: document.id, pageID: id) {
-                    document = updated
-                    thumbnails.removeValue(forKey: id)
-                }
-            }
-        }
-    }
-
     private func exportAndShare(pageSize: PDFPageSize) {
+        guard !viewModel.isBusy else { return }
         selectedPageSize = pageSize
         Task {
             if let url = await viewModel.exportPDF(documentID: document.id, pageSize: pageSize) {
@@ -353,6 +407,7 @@ private struct DocumentMetadataSheet: View {
                         .frame(minHeight: 80)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Document Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -373,16 +428,20 @@ private struct DocumentMetadataSheet: View {
                                 notes: notes
                             ) {
                                 latest = updated
+                            } else {
+                                return
                             }
                             if selectedFolderID != latest.folderID,
                                let moved = await viewModel.moveDocument(id: document.id, toFolder: selectedFolderID) {
                                 latest = moved
                             }
                             onSaved(latest)
+                            viewModel.showStatus("Saved changes")
                             dismiss()
                         }
                     }
                     .fontWeight(.semibold)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

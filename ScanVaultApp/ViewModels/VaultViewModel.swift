@@ -22,22 +22,46 @@ final class VaultViewModel {
     var isBusy: Bool = false
     var busyMessage: String = ""
     var errorMessage: String? = nil
+    var statusMessage: String? = nil
 
     init(store: VaultStore) {
         self.store = store
     }
 
     static func makeDefault() -> VaultViewModel {
-        do {
-            let store = try VaultStore(rootURL: VaultStore.defaultRootURL())
-            return VaultViewModel(store: store)
-        } catch {
-            // Fallback to a temporary vault if Documents is unavailable.
-            let fallback = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ScanVaultFallback", isDirectory: true)
-            let store = try! VaultStore(rootURL: fallback)
+        let primaryURL = VaultStore.defaultRootURL()
+        if let store = try? VaultStore(rootURL: primaryURL) {
             return VaultViewModel(store: store)
         }
+        // Fallback to an isolated temporary vault if Documents is unavailable or corrupted.
+        let fallback = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScanVaultFallback-\(UUID().uuidString)", isDirectory: true)
+        if let store = try? VaultStore(rootURL: fallback) {
+            let vm = VaultViewModel(store: store)
+            vm.errorMessage = "Could not open primary vault storage. Using temporary storage for this session."
+            return vm
+        }
+        preconditionFailure("Unable to initialize ScanVault storage directory.")
+    }
+
+    func showStatus(_ message: String) {
+        statusMessage = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            if self?.statusMessage == message {
+                self?.statusMessage = nil
+            }
+        }
+    }
+
+    func beginLoading(message: String) {
+        isBusy = true
+        busyMessage = message
+    }
+
+    func endLoading() {
+        isBusy = false
+        busyMessage = ""
     }
 
     var currentFolderTitle: String {
@@ -393,11 +417,12 @@ final class VaultViewModel {
     }
 
     private func sanitizeFilename(_ raw: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.controlCharacters)
         let cleaned = raw
             .components(separatedBy: invalid)
             .joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "ScanVault-Document" : cleaned
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let capped = String(cleaned.prefix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return capped.isEmpty ? "ScanVault-Document" : capped
     }
 }

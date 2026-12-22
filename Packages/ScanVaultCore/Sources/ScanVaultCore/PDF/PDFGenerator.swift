@@ -87,6 +87,7 @@ public final class PDFGenerator: @unchecked Sendable {
 
     /// Builds a watermark-free multi-page PDF from raw page inputs, applying each page's
     /// crop, rotation, and enhancement filter before embedding.
+    /// Streams one page at a time inside an autoreleasepool to keep peak memory bounded on iOS devices.
     public func generatePDF(
         pages: [PDFPageInput],
         options: PDFExportOptions = PDFExportOptions()
@@ -95,24 +96,86 @@ public final class PDFGenerator: @unchecked Sendable {
             throw PDFGeneratorError.noPages
         }
 
-        var processedImages: [CGImage] = []
-        processedImages.reserveCapacity(pages.count)
-
-        for page in pages {
-            let decoded = try ImageCodec.decodeCGImage(from: page.imageData)
-            let enhanced = try enhancer.process(
-                decoded,
-                filter: page.filter,
-                cropRect: page.cropRect,
-                rotationQuarterTurns: page.rotationQuarterTurns
-            )
-            // Re-encode at target JPEG quality so PDFs stay compact without watermarks or bloat.
-            let jpegData = try ImageCodec.encodeJPEG(enhanced, quality: options.jpegQuality)
-            let compressedImage = try ImageCodec.decodeCGImage(from: jpegData)
-            processedImages.append(compressedImage)
+        let pdfData = NSMutableData()
+        guard let consumer = CGDataConsumer(data: pdfData as CFMutableData) else {
+            throw PDFGeneratorError.contextCreationFailed
         }
 
-        return try generatePDF(from: processedImages, options: options)
+        var auxiliaryInfo: [CFString: Any] = [
+            kCGPDFContextTitle: options.title,
+            kCGPDFContextCreator: "ScanVault"
+        ]
+        if !options.subject.isEmpty {
+            auxiliaryInfo[kCGPDFContextSubject] = options.subject
+        }
+        if !options.keywords.isEmpty {
+            auxiliaryInfo[kCGPDFContextKeywords] = options.keywords.joined(separator: ", ")
+        }
+
+        var context: CGContext?
+        var renderedCount = 0
+
+        for page in pages {
+            try autoreleasepool {
+                let decoded = try ImageCodec.decodeCGImage(from: page.imageData)
+                let enhanced = try enhancer.process(
+                    decoded,
+                    filter: page.filter,
+                    cropRect: page.cropRect,
+                    rotationQuarterTurns: page.rotationQuarterTurns
+                )
+                // Re-encode at target JPEG quality so PDFs stay compact without watermarks or bloat.
+                let jpegData = try ImageCodec.encodeJPEG(enhanced, quality: options.jpegQuality)
+                let compressedImage = try ImageCodec.decodeCGImage(from: jpegData)
+
+                var pageBox = mediaBox(for: compressedImage, pageSize: options.pageSize)
+                if context == nil {
+                    var initialMediaBox = pageBox
+                    guard let created = CGContext(
+                        consumer: consumer,
+                        mediaBox: &initialMediaBox,
+                        auxiliaryInfo as CFDictionary
+                    ) else {
+                        throw PDFGeneratorError.contextCreationFailed
+                    }
+                    context = created
+                }
+
+                guard let pdfContext = context else {
+                    throw PDFGeneratorError.contextCreationFailed
+                }
+
+                let boxData = withUnsafeBytes(of: &pageBox) { Data($0) }
+                let boxDict: [CFString: Any] = [
+                    kCGPDFContextMediaBox: boxData
+                ]
+                pdfContext.beginPDFPage(boxDict as CFDictionary)
+                pdfContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                pdfContext.fill(pageBox)
+
+                let drawRect = fittedRect(
+                    imageWidth: CGFloat(compressedImage.width),
+                    imageHeight: CGFloat(compressedImage.height),
+                    in: pageBox,
+                    margin: options.pageSize == .fitToImage ? 0 : options.marginPoints
+                )
+                pdfContext.interpolationQuality = .high
+                pdfContext.draw(compressedImage, in: drawRect)
+                pdfContext.endPDFPage()
+                renderedCount += 1
+            }
+        }
+
+        context?.closePDF()
+
+        let result = pdfData as Data
+        // Verify with PDFKit that the output is valid and matches page count.
+        guard renderedCount == pages.count,
+              let verified = PDFDocument(data: result),
+              verified.pageCount == pages.count else {
+            throw PDFGeneratorError.invalidOutputDocument
+        }
+        return result
     }
 
     /// Builds a watermark-free multi-page PDF directly from pre-processed `CGImage` pages.

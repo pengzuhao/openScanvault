@@ -10,6 +10,7 @@ struct FolderListView: View {
     @State private var newFolderName = ""
     @State private var renamingFolder: VaultFolder?
     @State private var renameText = ""
+    @State private var pendingDeleteFolder: VaultFolder?
 
     var body: some View {
         NavigationStack {
@@ -45,9 +46,9 @@ struct FolderListView: View {
                             ) {
                                 select(.folder(folder.id))
                             }
-                            .swipeActions(edge: .trailing) {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
-                                    Task { await viewModel.deleteFolder(id: folder.id) }
+                                    pendingDeleteFolder = folder
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
@@ -84,6 +85,7 @@ struct FolderListView: View {
                     let name = newFolderName
                     Task { await viewModel.createFolder(name: name) }
                 }
+                .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel", role: .cancel) {}
             }
             .alert("Rename Folder", isPresented: Binding(
@@ -98,7 +100,26 @@ struct FolderListView: View {
                     }
                     renamingFolder = nil
                 }
+                .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel", role: .cancel) { renamingFolder = nil }
+            }
+            .confirmationDialog(
+                "Delete Folder?",
+                isPresented: Binding(
+                    get: { pendingDeleteFolder != nil },
+                    set: { if !$0 { pendingDeleteFolder = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Delete Folder", role: .destructive) {
+                    if let folder = pendingDeleteFolder {
+                        pendingDeleteFolder = nil
+                        Task { await viewModel.deleteFolder(id: folder.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingDeleteFolder = nil }
+            } message: {
+                Text("Scans inside \"\(pendingDeleteFolder?.name ?? "this folder")\" will be moved to Unfiled and will not be deleted.")
             }
         }
     }

@@ -12,6 +12,13 @@ struct VaultHomeView: View {
     @State private var showingUnsupportedCameraAlert = false
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var navigationPath = NavigationPath()
+    @State private var pendingDeleteDocument: ScannedDocument?
+
+    private var hasActiveFilters: Bool {
+        !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || viewModel.selectedTag != nil
+            || viewModel.selectedFolderFilter != .all
+    }
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -19,6 +26,8 @@ struct VaultHomeView: View {
                 vaultContent
 
                 if viewModel.isBusy {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.large)
@@ -29,6 +38,19 @@ struct VaultHomeView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let status = viewModel.statusMessage {
+                    Label(status, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: viewModel.statusMessage)
             .navigationTitle(viewModel.currentFolderTitle)
             .searchable(
                 text: $viewModel.searchQuery,
@@ -45,6 +67,7 @@ struct VaultHomeView: View {
                     } label: {
                         Label("Folders", systemImage: "folder")
                     }
+                    .disabled(viewModel.isBusy)
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -55,6 +78,7 @@ struct VaultHomeView: View {
                     ) {
                         Label("Import Photos", systemImage: "photo.on.rectangle.angled")
                     }
+                    .disabled(viewModel.isBusy)
 
                     Button {
                         if DocumentCameraView.isSupported {
@@ -65,6 +89,7 @@ struct VaultHomeView: View {
                     } label: {
                         Label("Scan Document", systemImage: "doc.viewfinder")
                     }
+                    .disabled(viewModel.isBusy)
                 }
             }
             .navigationDestination(for: ScannedDocument.self) { doc in
@@ -94,6 +119,7 @@ struct VaultHomeView: View {
             .onChange(of: photoPickerItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
                 Task {
+                    viewModel.beginLoading(message: "Loading \(newItems.count) photo(s)…")
                     var images: [Data] = []
                     for item in newItems {
                         if let data = try? await item.loadTransferable(type: Data.self) {
@@ -101,10 +127,39 @@ struct VaultHomeView: View {
                         }
                     }
                     photoPickerItems = []
+                    if images.isEmpty {
+                        viewModel.endLoading()
+                        viewModel.errorMessage = "Could not read the selected photo(s). Please try another image."
+                        return
+                    }
                     if let doc = await viewModel.createDocument(images: images) {
+                        viewModel.showStatus("Saved \(doc.pageCount) page(s)")
                         navigationPath.append(doc)
                     }
                 }
+            }
+            .confirmationDialog(
+                "Delete Document?",
+                isPresented: Binding(
+                    get: { pendingDeleteDocument != nil },
+                    set: { if !$0 { pendingDeleteDocument = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Delete Permanently", role: .destructive) {
+                    if let doc = pendingDeleteDocument {
+                        pendingDeleteDocument = nil
+                        Task {
+                            await viewModel.deleteDocument(id: doc.id)
+                            viewModel.showStatus("Deleted \"\(doc.title)\"")
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDeleteDocument = nil
+                }
+            } message: {
+                Text("This permanently deletes \"\(pendingDeleteDocument?.title ?? "this scan")\" and all of its pages from your device.")
             }
             .alert("Camera Scanner Unavailable", isPresented: $showingUnsupportedCameraAlert) {
                 Button("OK", role: .cancel) {}
@@ -136,21 +191,30 @@ struct VaultHomeView: View {
             if viewModel.searchHits.isEmpty {
                 ContentUnavailableView {
                     Label(
-                        viewModel.searchQuery.isEmpty ? "Your Offline Vault is Empty" : "No Matching Scans",
-                        systemImage: viewModel.searchQuery.isEmpty ? "doc.viewfinder" : "magnifyingglass"
+                        hasActiveFilters ? "No Matching Scans" : "Your Offline Vault is Empty",
+                        systemImage: hasActiveFilters ? "magnifyingglass" : "doc.viewfinder"
                     )
                 } description: {
                     Text(
-                        viewModel.searchQuery.isEmpty
-                            ? "Scan paper documents or import photos. Everything stays 100% offline with zero watermarks."
-                            : "Try another keyword, tag, or folder filter."
+                        hasActiveFilters
+                            ? "No documents match the current search, folder, or tag filter."
+                            : "Scan paper documents or import photos. Everything stays 100% offline with zero watermarks."
                     )
                 } actions: {
-                    if viewModel.searchQuery.isEmpty {
+                    if hasActiveFilters {
+                        Button("Clear Filters") {
+                            viewModel.searchQuery = ""
+                            viewModel.selectedTag = nil
+                            viewModel.selectedFolderFilter = .all
+                            Task { await viewModel.refresh() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
                         HStack(spacing: 12) {
                             if DocumentCameraView.isSupported {
                                 Button("Scan Document") { showingCamera = true }
                                     .buttonStyle(.borderedProminent)
+                                    .disabled(viewModel.isBusy)
                             }
                             PhotosPicker(
                                 selection: $photoPickerItems,
@@ -160,6 +224,7 @@ struct VaultHomeView: View {
                                 Text("Import Photos")
                             }
                             .buttonStyle(.bordered)
+                            .disabled(viewModel.isBusy)
                         }
                     }
                 }
@@ -169,9 +234,9 @@ struct VaultHomeView: View {
                         NavigationLink(value: hit.document) {
                             documentRow(hit: hit)
                         }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                Task { await viewModel.deleteDocument(id: hit.document.id) }
+                                pendingDeleteDocument = hit.document
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }

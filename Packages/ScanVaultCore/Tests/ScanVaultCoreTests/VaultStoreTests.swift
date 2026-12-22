@@ -118,4 +118,72 @@ struct VaultStoreTests {
         try await reloadedStore.deleteDocument(id: doc.id)
         #expect(await reloadedStore.document(id: doc.id) == nil)
     }
+
+    @Test("End-to-end user journey: scan -> enhance/crop/rotate -> CJK OCR -> search -> streaming PDF export -> reload")
+    func endToEndScanFilterOCRSearchExportAndReload() async throws {
+        let root = makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try VaultStore(rootURL: root)
+        let folder = try await store.createFolder(name: "税务发票")
+        let img1 = try TestImageFactory.makeColoredDocumentJPEG(width: 320, height: 480)
+        let img2 = try TestImageFactory.makeColoredDocumentJPEG(width: 480, height: 320)
+
+        var doc = try await store.createDocument(
+            title: "2026年差旅报销单",
+            folderID: folder.id,
+            tags: ["报销", "出差"],
+            pageImages: [img1, img2],
+            defaultFilter: .contrastBoost
+        )
+
+        // User edits page 1 filter + top/bottom crop + rotation, and saves OCR text
+        doc = try await store.updatePage(
+            documentID: doc.id,
+            pageID: doc.pages[0].id,
+            filter: .crispBW,
+            cropRect: CropRect(x: 0.05, y: 0.12, width: 0.9, height: 0.76),
+            rotationQuarterTurns: 1,
+            ocrText: "北京高铁站 电子客票 总额 ¥553.00"
+        )
+        doc = try await store.updatePage(
+            documentID: doc.id,
+            pageID: doc.pages[1].id,
+            filter: .grayscale,
+            ocrText: "Hotel Receipt Beijing Invoice #8821"
+        )
+
+        // Reload store from disk to prove full persistence
+        let reloaded = try VaultStore(rootURL: root)
+        let hits = await reloaded.search(query: "高铁 553", folderFilter: .folder(folder.id), requiredTag: "报销")
+        #expect(hits.count == 1)
+        #expect(hits[0].document.id == doc.id)
+        #expect(hits[0].matchedPageIndices == [0])
+
+        // Export watermark-free multi-page PDF via streaming generator
+        let inputs = try await reloaded.pdfInputs(for: doc.id)
+        let generator = PDFGenerator()
+        let pdfData = try generator.generatePDF(
+            pages: inputs,
+            options: PDFExportOptions(pageSize: .a4, title: doc.title, keywords: doc.tags)
+        )
+        #expect(pdfData.count > 1_000)
+    }
+
+    @Test("Sanitizes untrusted page image filenames to prevent path traversal")
+    func safePageFileNameBlocksTraversal() async throws {
+        let root = makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try VaultStore(rootURL: root)
+        let pageID = UUID()
+        let docID = UUID()
+        let maliciousPage = ScannedPage(id: pageID, imageFileName: "../../etc/passwd")
+        let resolved = await store.imageURL(for: maliciousPage, in: docID)
+        #expect(resolved.path.hasPrefix(root.path))
+        #expect(resolved.lastPathComponent == "passwd")
+
+        #expect(VaultStore.safePageFileName("..", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+        #expect(VaultStore.safePageFileName("", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+    }
 }
