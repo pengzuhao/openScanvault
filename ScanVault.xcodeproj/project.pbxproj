@@ -1,0 +1,335 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A00000070000000000000003 /* ScanVaultCore in Frameworks */ = {isa = PBXBuildFile; productRef = A00000070000000000000002 /* ScanVaultCore */; };
+		A00000200000000000000001 /* ScanVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000001 /* ScanVaultApp.swift */; };
+		A00000200000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000003 /* Assets.xcassets */; };
+		A00000200000000000000004 /* UIImage+ScanVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000004 /* UIImage+ScanVault.swift */; };
+		A00000200000000000000005 /* VaultViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000005 /* VaultViewModel.swift */; };
+		A00000200000000000000006 /* DocumentCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000006 /* DocumentCameraView.swift */; };
+		A00000200000000000000007 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000007 /* ShareSheetView.swift */; };
+		A00000200000000000000008 /* OCRTextSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000008 /* OCRTextSheetView.swift */; };
+		A00000200000000000000009 /* PageEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000009 /* PageEditorView.swift */; };
+		A00000200000000000000010 /* FolderListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000010 /* FolderListView.swift */; };
+		A00000200000000000000011 /* DocumentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000011 /* DocumentDetailView.swift */; };
+		A00000200000000000000012 /* VaultHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000012 /* VaultHomeView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A00000030000000000000001 /* ScanVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ScanVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000100000000000000001 /* ScanVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanVaultApp.swift; sourceTree = "<group>"; };
+		A00000100000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A00000100000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A00000100000000000000004 /* UIImage+ScanVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UIImage+ScanVault.swift"; sourceTree = "<group>"; };
+		A00000100000000000000005 /* VaultViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultViewModel.swift; sourceTree = "<group>"; };
+		A00000100000000000000006 /* DocumentCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCameraView.swift; sourceTree = "<group>"; };
+		A00000100000000000000007 /* ShareSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetView.swift; sourceTree = "<group>"; };
+		A00000100000000000000008 /* OCRTextSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRTextSheetView.swift; sourceTree = "<group>"; };
+		A00000100000000000000009 /* PageEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageEditorView.swift; sourceTree = "<group>"; };
+		A00000100000000000000010 /* FolderListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderListView.swift; sourceTree = "<group>"; };
+		A00000100000000000000011 /* DocumentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentDetailView.swift; sourceTree = "<group>"; };
+		A00000100000000000000012 /* VaultHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultHomeView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A00000050000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A00000070000000000000003 /* ScanVaultCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A00000020000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A00000020000000000000003 /* ScanVaultApp */,
+				A00000020000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00000020000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A00000030000000000000001 /* ScanVault.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000020000000000000003 /* ScanVaultApp */ = {
+			isa = PBXGroup;
+			children = (
+				A00000100000000000000001 /* ScanVaultApp.swift */,
+				A00000100000000000000002 /* Info.plist */,
+				A00000100000000000000003 /* Assets.xcassets */,
+				A00000020000000000000004 /* Utilities */,
+				A00000020000000000000005 /* ViewModels */,
+				A00000020000000000000006 /* Views */,
+			);
+			path = ScanVaultApp;
+			sourceTree = "<group>";
+		};
+		A00000020000000000000004 /* Utilities */ = {
+			isa = PBXGroup;
+			children = (
+				A00000100000000000000004 /* UIImage+ScanVault.swift */,
+			);
+			path = Utilities;
+			sourceTree = "<group>";
+		};
+		A00000020000000000000005 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				A00000100000000000000005 /* VaultViewModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		A00000020000000000000006 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A00000100000000000000006 /* DocumentCameraView.swift */,
+				A00000100000000000000007 /* ShareSheetView.swift */,
+				A00000100000000000000008 /* OCRTextSheetView.swift */,
+				A00000100000000000000009 /* PageEditorView.swift */,
+				A00000100000000000000010 /* FolderListView.swift */,
+				A00000100000000000000011 /* DocumentDetailView.swift */,
+				A00000100000000000000012 /* VaultHomeView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A00000040000000000000001 /* ScanVault */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000060000000000000004 /* Build configuration list for PBXNativeTarget "ScanVault" */;
+			buildPhases = (
+				A00000050000000000000001 /* Sources */,
+				A00000050000000000000002 /* Frameworks */,
+				A00000050000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ScanVault;
+			packageProductDependencies = (
+				A00000070000000000000002 /* ScanVaultCore */,
+			);
+			productName = ScanVault;
+			productReference = A00000030000000000000001 /* ScanVault.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A00000040000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = A00000060000000000000001 /* Build configuration list for PBXProject "ScanVault" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A00000020000000000000001;
+			packageReferences = (
+				A00000070000000000000001 /* XCLocalSwiftPackageReference "Packages/ScanVaultCore" */,
+			);
+			productRefGroup = A00000020000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A00000040000000000000001 /* ScanVault */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A00000050000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A00000200000000000000003 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A00000050000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A00000200000000000000001 /* ScanVaultApp.swift in Sources */,
+				A00000200000000000000004 /* UIImage+ScanVault.swift in Sources */,
+				A00000200000000000000005 /* VaultViewModel.swift in Sources */,
+				A00000200000000000000006 /* DocumentCameraView.swift in Sources */,
+				A00000200000000000000007 /* ShareSheetView.swift in Sources */,
+				A00000200000000000000008 /* OCRTextSheetView.swift in Sources */,
+				A00000200000000000000009 /* PageEditorView.swift in Sources */,
+				A00000200000000000000010 /* FolderListView.swift in Sources */,
+				A00000200000000000000011 /* DocumentDetailView.swift in Sources */,
+				A00000200000000000000012 /* VaultHomeView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A00000060000000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A00000060000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A00000060000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ScanVaultApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mymacs.scanvault;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A00000060000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ScanVaultApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mymacs.scanvault;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A00000060000000000000001 /* Build configuration list for PBXProject "ScanVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000060000000000000002 /* Debug */,
+				A00000060000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000060000000000000004 /* Build configuration list for PBXNativeTarget "ScanVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000060000000000000005 /* Debug */,
+				A00000060000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A00000070000000000000001 /* XCLocalSwiftPackageReference "Packages/ScanVaultCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ScanVaultCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A00000070000000000000002 /* ScanVaultCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A00000070000000000000001 /* XCLocalSwiftPackageReference "Packages/ScanVaultCore" */;
+			productName = ScanVaultCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A00000010000000000000001 /* Project object */;
+}

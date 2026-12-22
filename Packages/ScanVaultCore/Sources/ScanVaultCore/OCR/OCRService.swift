@@ -1,0 +1,135 @@
+import CoreGraphics
+import Foundation
+import Vision
+
+public enum OCRRecognitionLevel: String, Codable, Sendable {
+    case accurate
+    case fast
+
+    var visionLevel: VNRequestTextRecognitionLevel {
+        switch self {
+        case .accurate: return .accurate
+        case .fast: return .fast
+        }
+    }
+}
+
+public struct OCRConfiguration: Sendable {
+    public var languages: [String]
+    public var recognitionLevel: OCRRecognitionLevel
+    public var usesLanguageCorrection: Bool
+
+    public static let `default` = OCRConfiguration(
+        languages: ["zh-Hans", "zh-Hant", "en-US"],
+        recognitionLevel: .accurate,
+        usesLanguageCorrection: true
+    )
+
+    public init(
+        languages: [String] = ["zh-Hans", "zh-Hant", "en-US"],
+        recognitionLevel: OCRRecognitionLevel = .accurate,
+        usesLanguageCorrection: Bool = true
+    ) {
+        self.languages = languages
+        self.recognitionLevel = recognitionLevel
+        self.usesLanguageCorrection = usesLanguageCorrection
+    }
+}
+
+public struct OCRLine: Equatable, Sendable {
+    public let text: String
+    public let confidence: Float
+    /// Normalized bounding box in Vision coordinate space.
+    public let boundingBox: CGRect
+
+    public init(text: String, confidence: Float, boundingBox: CGRect) {
+        self.text = text
+        self.confidence = confidence
+        self.boundingBox = boundingBox
+    }
+}
+
+public struct OCRResult: Equatable, Sendable {
+    public let fullText: String
+    public let lines: [OCRLine]
+    public let recognizedLanguages: [String]
+
+    public init(fullText: String, lines: [OCRLine], recognizedLanguages: [String]) {
+        self.fullText = fullText
+        self.lines = lines
+        self.recognizedLanguages = recognizedLanguages
+    }
+}
+
+/// 100% offline OCR engine backed by Apple Vision's `VNRecognizeTextRequest`.
+/// Supports Simplified Chinese (`zh-Hans`), Traditional Chinese (`zh-Hant`), and English (`en-US`).
+public final class OCRService: Sendable {
+    public init() {}
+
+    /// Runs offline text recognition on a `CGImage`.
+    public func recognizeText(
+        in cgImage: CGImage,
+        configuration: OCRConfiguration = .default
+    ) async throws -> OCRResult {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.performRecognition(in: cgImage, configuration: configuration)
+        }.value
+    }
+
+    /// Runs offline text recognition on encoded image `Data`.
+    public func recognizeText(
+        in imageData: Data,
+        configuration: OCRConfiguration = .default
+    ) async throws -> OCRResult {
+        let cgImage = try ImageCodec.decodeCGImage(from: imageData)
+        return try await recognizeText(in: cgImage, configuration: configuration)
+    }
+
+    /// Returns the list of languages supported by Vision on the current device/OS.
+    public static func supportedLanguages(
+        level: OCRRecognitionLevel = .accurate
+    ) throws -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level.visionLevel
+        return try request.supportedRecognitionLanguages()
+    }
+
+    private static func performRecognition(
+        in cgImage: CGImage,
+        configuration: OCRConfiguration
+    ) throws -> OCRResult {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = configuration.recognitionLevel.visionLevel
+        request.usesLanguageCorrection = configuration.usesLanguageCorrection
+
+        let supported = (try? request.supportedRecognitionLanguages()) ?? []
+        if !supported.isEmpty {
+            let filtered = configuration.languages.filter { supported.contains($0) }
+            request.recognitionLanguages = filtered.isEmpty ? configuration.languages : filtered
+        } else {
+            request.recognitionLanguages = configuration.languages
+        }
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try handler.perform([request])
+
+        let observations = request.results ?? []
+        let lines: [OCRLine] = observations.compactMap { observation in
+            guard let top = observation.topCandidates(1).first else { return nil }
+            let trimmed = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return OCRLine(
+                text: trimmed,
+                confidence: top.confidence,
+                boundingBox: observation.boundingBox
+            )
+        }
+
+        let fullText = lines.map(\.text).joined(separator: "\n")
+        return OCRResult(
+            fullText: fullText,
+            lines: lines,
+            recognizedLanguages: request.recognitionLanguages
+        )
+    }
+}

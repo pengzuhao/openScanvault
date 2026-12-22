@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+Packages/ScanVaultCore/.build/
+Packages/ScanVaultCore/.swiftpm/
+ScanVault.xcodeproj/xcuserdata/
+ScanVault.xcodeproj/project.xcworkspace/xcuserdata/
+ScanVault.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+*.xcuserstate
+DerivedData/
