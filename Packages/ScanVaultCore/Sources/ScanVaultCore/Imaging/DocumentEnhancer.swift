@@ -5,18 +5,20 @@ import Foundation
 
 public enum DocumentEnhancerError: Error, LocalizedError, Sendable {
     case emptyImage
+    case invalidPerspectiveQuad
     case renderFailed
 
     public var errorDescription: String? {
         switch self {
         case .emptyImage: return "The input image has an empty extent."
+        case .invalidPerspectiveQuad: return "The 4-corner perspective quadrilateral is invalid or degenerate."
         case .renderFailed: return "CoreImage failed to render the enhanced image."
         }
     }
 }
 
-/// Pure CoreImage document enhancement pipeline supporting crop, rotation, and
-/// offline document filters (original, crisp B&W, grayscale, contrast boost).
+/// Pure CoreImage document enhancement pipeline supporting 4-corner perspective correction,
+/// crop, rotation, and offline document filters (original, crisp B&W, grayscale, contrast boost).
 public final class DocumentEnhancer: @unchecked Sendable {
     private let context: CIContext
 
@@ -27,19 +29,79 @@ public final class DocumentEnhancer: @unchecked Sendable {
         ])
     }
 
-    /// Processes a `CGImage` by applying crop, clockwise 90-degree rotation, and enhancement filter.
+    /// Applies 4-corner CoreImage `CIPerspectiveCorrection` to a `CGImage`.
+    public func applyPerspectiveCorrection(
+        _ cgImage: CGImage,
+        quad: PerspectiveQuad
+    ) throws -> CGImage {
+        let ciInput = CIImage(cgImage: cgImage)
+        let corrected = try applyPerspectiveCorrection(to: ciInput, quad: quad)
+        let extent = corrected.extent.integral
+        guard !extent.isEmpty,
+              let output = context.createCGImage(corrected, from: extent) else {
+            throw DocumentEnhancerError.renderFailed
+        }
+        return output
+    }
+
+    /// Applies 4-corner CoreImage `CIPerspectiveCorrection` to encoded image `Data`, returning JPEG data.
+    public func applyPerspectiveCorrection(
+        imageData: Data,
+        quad: PerspectiveQuad,
+        jpegQuality: Double = 0.88
+    ) throws -> Data {
+        let cgImage = try ImageCodec.decodeCGImage(from: imageData)
+        let corrected = try applyPerspectiveCorrection(cgImage, quad: quad)
+        return try ImageCodec.encodeJPEG(corrected, quality: jpegQuality)
+    }
+
+    /// Applies 4-corner CoreImage `CIPerspectiveCorrection` to a `CIImage`, returning a normalized-origin `CIImage`.
+    public func applyPerspectiveCorrection(
+        to image: CIImage,
+        quad: PerspectiveQuad
+    ) throws -> CIImage {
+        guard !image.extent.isEmpty else {
+            throw DocumentEnhancerError.emptyImage
+        }
+
+        let working = normalizeOrigin(image)
+        let normalizedQuad = quad.normalized()
+        guard normalizedQuad.isValid else {
+            throw DocumentEnhancerError.invalidPerspectiveQuad
+        }
+        if normalizedQuad.isFull {
+            return working
+        }
+
+        let corners = normalizedQuad.ciCorners(in: working.extent)
+        let filter = CIFilter.perspectiveCorrection()
+        filter.inputImage = working
+        filter.topLeft = corners.topLeft
+        filter.topRight = corners.topRight
+        filter.bottomRight = corners.bottomRight
+        filter.bottomLeft = corners.bottomLeft
+
+        guard let output = filter.outputImage, !output.extent.isEmpty else {
+            throw DocumentEnhancerError.renderFailed
+        }
+        return normalizeOrigin(output)
+    }
+
+    /// Processes a `CGImage` by applying perspective correction, crop, clockwise 90-degree rotation, and enhancement filter.
     public func process(
         _ cgImage: CGImage,
         filter: DocumentFilter = .original,
         cropRect: CropRect = .full,
-        rotationQuarterTurns: Int = 0
+        rotationQuarterTurns: Int = 0,
+        perspectiveQuad: PerspectiveQuad? = nil
     ) throws -> CGImage {
         let ciInput = CIImage(cgImage: cgImage)
         let processedCI = try processCIImage(
             ciInput,
             filter: filter,
             cropRect: cropRect,
-            rotationQuarterTurns: rotationQuarterTurns
+            rotationQuarterTurns: rotationQuarterTurns,
+            perspectiveQuad: perspectiveQuad
         )
         let extent = processedCI.extent.integral
         guard !extent.isEmpty,
@@ -55,6 +117,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
         filter: DocumentFilter = .original,
         cropRect: CropRect = .full,
         rotationQuarterTurns: Int = 0,
+        perspectiveQuad: PerspectiveQuad? = nil,
         jpegQuality: Double = 0.88
     ) throws -> Data {
         let cgImage = try ImageCodec.decodeCGImage(from: data)
@@ -62,17 +125,19 @@ public final class DocumentEnhancer: @unchecked Sendable {
             cgImage,
             filter: filter,
             cropRect: cropRect,
-            rotationQuarterTurns: rotationQuarterTurns
+            rotationQuarterTurns: rotationQuarterTurns,
+            perspectiveQuad: perspectiveQuad
         )
         return try ImageCodec.encodeJPEG(enhanced, quality: jpegQuality)
     }
 
-    /// Applies crop, rotation, and filter returning a normalized-origin `CIImage`.
+    /// Applies perspective correction, crop, rotation, and filter returning a normalized-origin `CIImage`.
     public func processCIImage(
         _ input: CIImage,
         filter: DocumentFilter,
         cropRect: CropRect = .full,
-        rotationQuarterTurns: Int = 0
+        rotationQuarterTurns: Int = 0,
+        perspectiveQuad: PerspectiveQuad? = nil
     ) throws -> CIImage {
         guard !input.extent.isEmpty else {
             throw DocumentEnhancerError.emptyImage
@@ -80,7 +145,12 @@ public final class DocumentEnhancer: @unchecked Sendable {
 
         var working = normalizeOrigin(input)
 
-        // 1. Apply normalized crop (top-left origin).
+        // 1. Apply 4-corner perspective correction when present and non-full.
+        if let quad = perspectiveQuad, !quad.isFull {
+            working = try applyPerspectiveCorrection(to: working, quad: quad)
+        }
+
+        // 2. Apply normalized crop (top-left origin).
         if !cropRect.isFull {
             let pixelRect = cropRect.ciCropRect(in: working.extent)
             if !pixelRect.isEmpty {
@@ -88,7 +158,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
             }
         }
 
-        // 2. Apply clockwise 90-degree rotation turns.
+        // 3. Apply clockwise 90-degree rotation turns.
         let turns = ((rotationQuarterTurns % 4) + 4) % 4
         if turns != 0 {
             let orientation: CGImagePropertyOrientation
@@ -101,7 +171,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
             working = normalizeOrigin(working.oriented(orientation))
         }
 
-        // 3. Apply document enhancement filter.
+        // 4. Apply document enhancement filter.
         switch filter {
         case .original:
             return working

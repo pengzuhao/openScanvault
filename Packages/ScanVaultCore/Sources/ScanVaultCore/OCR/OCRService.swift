@@ -47,16 +47,29 @@ public struct OCRLine: Equatable, Sendable {
         self.confidence = confidence
         self.boundingBox = boundingBox
     }
+
+    /// Converts this recognition line into a persistable `OCRTextBlock`.
+    public var asTextBlock: OCRTextBlock {
+        OCRTextBlock(text: text, confidence: confidence, boundingBox: boundingBox)
+    }
 }
 
 public struct OCRResult: Equatable, Sendable {
     public let fullText: String
     public let lines: [OCRLine]
+    /// Persistable OCR observations with normalized bounding boxes for searchable PDF embedding.
+    public let textBlocks: [OCRTextBlock]
     public let recognizedLanguages: [String]
 
-    public init(fullText: String, lines: [OCRLine], recognizedLanguages: [String]) {
+    public init(
+        fullText: String,
+        lines: [OCRLine],
+        recognizedLanguages: [String],
+        textBlocks: [OCRTextBlock]? = nil
+    ) {
         self.fullText = fullText
         self.lines = lines
+        self.textBlocks = textBlocks ?? lines.map(\.asTextBlock)
         self.recognizedLanguages = recognizedLanguages
     }
 }

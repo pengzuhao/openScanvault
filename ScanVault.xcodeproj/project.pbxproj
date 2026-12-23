@@ -19,6 +19,8 @@
 		A00000200000000000000010 /* FolderListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000010 /* FolderListView.swift */; };
 		A00000200000000000000011 /* DocumentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000011 /* DocumentDetailView.swift */; };
 		A00000200000000000000012 /* VaultHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000012 /* VaultHomeView.swift */; };
+		A00000200000000000000013 /* PerspectiveQuadOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000013 /* PerspectiveQuadOverlayView.swift */; };
+		A00000200000000000000014 /* VaultLockOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000100000000000000014 /* VaultLockOverlayView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +37,8 @@
 		A00000100000000000000010 /* FolderListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderListView.swift; sourceTree = "<group>"; };
 		A00000100000000000000011 /* DocumentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentDetailView.swift; sourceTree = "<group>"; };
 		A00000100000000000000012 /* VaultHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultHomeView.swift; sourceTree = "<group>"; };
+		A00000100000000000000013 /* PerspectiveQuadOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerspectiveQuadOverlayView.swift; sourceTree = "<group>"; };
+		A00000100000000000000014 /* VaultLockOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultLockOverlayView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -104,6 +108,8 @@
 				A00000100000000000000010 /* FolderListView.swift */,
 				A00000100000000000000011 /* DocumentDetailView.swift */,
 				A00000100000000000000012 /* VaultHomeView.swift */,
+				A00000100000000000000013 /* PerspectiveQuadOverlayView.swift */,
+				A00000100000000000000014 /* VaultLockOverlayView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -193,6 +199,8 @@
 				A00000200000000000000010 /* FolderListView.swift in Sources */,
 				A00000200000000000000011 /* DocumentDetailView.swift in Sources */,
 				A00000200000000000000012 /* VaultHomeView.swift in Sources */,
+				A00000200000000000000013 /* PerspectiveQuadOverlayView.swift in Sources */,
+				A00000200000000000000014 /* VaultLockOverlayView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import PDFKit
 
@@ -26,6 +27,8 @@ public struct PDFExportOptions: Sendable {
     public var title: String
     public var subject: String
     public var keywords: [String]
+    /// When true and a page provides `OCRTextBlock` observations, embeds an invisible searchable/selectable text layer.
+    public var embedSearchableOCRText: Bool
 
     public init(
         pageSize: PDFPageSize = .a4,
@@ -33,7 +36,8 @@ public struct PDFExportOptions: Sendable {
         jpegQuality: Double = 0.85,
         title: String = "Scanned Document",
         subject: String = "",
-        keywords: [String] = []
+        keywords: [String] = [],
+        embedSearchableOCRText: Bool = true
     ) {
         self.pageSize = pageSize
         self.marginPoints = max(0, marginPoints)
@@ -41,6 +45,7 @@ public struct PDFExportOptions: Sendable {
         self.title = title
         self.subject = subject
         self.keywords = keywords
+        self.embedSearchableOCRText = embedSearchableOCRText
     }
 }
 
@@ -48,18 +53,24 @@ public struct PDFPageInput: Sendable {
     public let imageData: Data
     public let filter: DocumentFilter
     public let cropRect: CropRect
+    public let perspectiveQuad: PerspectiveQuad?
     public let rotationQuarterTurns: Int
+    public let ocrBlocks: [OCRTextBlock]
 
     public init(
         imageData: Data,
         filter: DocumentFilter = .original,
         cropRect: CropRect = .full,
-        rotationQuarterTurns: Int = 0
+        perspectiveQuad: PerspectiveQuad? = nil,
+        rotationQuarterTurns: Int = 0,
+        ocrBlocks: [OCRTextBlock] = []
     ) {
         self.imageData = imageData
         self.filter = filter
         self.cropRect = cropRect
+        self.perspectiveQuad = perspectiveQuad
         self.rotationQuarterTurns = rotationQuarterTurns
+        self.ocrBlocks = ocrBlocks
     }
 }
 
@@ -77,7 +88,7 @@ public enum PDFGeneratorError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Generates watermark-free, multi-page PDF files completely offline using CoreGraphics + PDFKit.
+/// Generates watermark-free, searchable multi-page PDF files completely offline using CoreGraphics + CoreText + PDFKit.
 public final class PDFGenerator: @unchecked Sendable {
     private let enhancer: DocumentEnhancer
 
@@ -86,7 +97,8 @@ public final class PDFGenerator: @unchecked Sendable {
     }
 
     /// Builds a watermark-free multi-page PDF from raw page inputs, applying each page's
-    /// crop, rotation, and enhancement filter before embedding.
+    /// perspective correction, crop, rotation, and enhancement filter before embedding, and
+    /// optionally overlaying an invisible searchable OCR text layer aligned over the page image.
     /// Streams one page at a time inside an autoreleasepool to keep peak memory bounded on iOS devices.
     public func generatePDF(
         pages: [PDFPageInput],
@@ -122,7 +134,8 @@ public final class PDFGenerator: @unchecked Sendable {
                     decoded,
                     filter: page.filter,
                     cropRect: page.cropRect,
-                    rotationQuarterTurns: page.rotationQuarterTurns
+                    rotationQuarterTurns: page.rotationQuarterTurns,
+                    perspectiveQuad: page.perspectiveQuad
                 )
                 // Re-encode at target JPEG quality so PDFs stay compact without watermarks or bloat.
                 let jpegData = try ImageCodec.encodeJPEG(enhanced, quality: options.jpegQuality)
@@ -161,6 +174,11 @@ public final class PDFGenerator: @unchecked Sendable {
                 )
                 pdfContext.interpolationQuality = .high
                 pdfContext.draw(compressedImage, in: drawRect)
+
+                if options.embedSearchableOCRText && !page.ocrBlocks.isEmpty {
+                    drawInvisibleOCRTextLayer(page.ocrBlocks, in: drawRect, context: pdfContext)
+                }
+
                 pdfContext.endPDFPage()
                 renderedCount += 1
             }
@@ -181,6 +199,7 @@ public final class PDFGenerator: @unchecked Sendable {
     /// Builds a watermark-free multi-page PDF directly from pre-processed `CGImage` pages.
     public func generatePDF(
         from images: [CGImage],
+        ocrBlocksPerPage: [[OCRTextBlock]] = [],
         options: PDFExportOptions = PDFExportOptions()
     ) throws -> Data {
         guard !images.isEmpty else {
@@ -212,7 +231,7 @@ public final class PDFGenerator: @unchecked Sendable {
             throw PDFGeneratorError.contextCreationFailed
         }
 
-        for image in images {
+        for (index, image) in images.enumerated() {
             var pageBox = mediaBox(for: image, pageSize: options.pageSize)
             let boxData = withUnsafeBytes(of: &pageBox) { Data($0) }
             let boxDict: [CFString: Any] = [
@@ -232,6 +251,13 @@ public final class PDFGenerator: @unchecked Sendable {
             )
             context.interpolationQuality = .high
             context.draw(image, in: drawRect)
+
+            if options.embedSearchableOCRText,
+               index < ocrBlocksPerPage.count,
+               !ocrBlocksPerPage[index].isEmpty {
+                drawInvisibleOCRTextLayer(ocrBlocksPerPage[index], in: drawRect, context: context)
+            }
+
             context.endPDFPage()
         }
 
@@ -257,6 +283,82 @@ public final class PDFGenerator: @unchecked Sendable {
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         try data.write(to: destinationURL, options: .atomic)
         return destinationURL
+    }
+
+    // MARK: - Searchable Invisible OCR Text Layer
+
+    /// Draws each `OCRTextBlock` using PDF invisible text rendering mode (`3 Tr`) aligned to its
+    /// normalized Vision bounding box within `drawRect`, enabling Cmd+F search, Spotlight indexing,
+    /// and text selection/copying in Preview, Files, and PDFKit without altering visual pixels.
+    private func drawInvisibleOCRTextLayer(
+        _ blocks: [OCRTextBlock],
+        in drawRect: CGRect,
+        context: CGContext
+    ) {
+        guard drawRect.width > 0, drawRect.height > 0 else { return }
+
+        // Sort blocks in natural reading order (top-to-bottom in bottom-left PDF space, then left-to-right).
+        let sortedBlocks = blocks.sorted { lhs, rhs in
+            let lhsBand = Int(((1.0 - lhs.boundingBox.midY) * 60.0).rounded())
+            let rhsBand = Int(((1.0 - rhs.boundingBox.midY) * 60.0).rounded())
+            if lhsBand != rhsBand {
+                return lhsBand < rhsBand
+            }
+            return lhs.boundingBox.minX < rhs.boundingBox.minX
+        }
+
+        context.saveGState()
+        defer { context.restoreGState() }
+
+        context.setTextDrawingMode(.invisible)
+        context.setFillColor(CGColor(gray: 0, alpha: 0))
+
+        for block in sortedBlocks {
+            let text = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+
+            let targetX = drawRect.minX + block.boundingBox.origin.x * drawRect.width
+            let targetY = drawRect.minY + block.boundingBox.origin.y * drawRect.height
+            let availableWidth = max(4.0, min(block.boundingBox.size.width * drawRect.width, drawRect.maxX - targetX))
+            let targetHeight = max(4.0, block.boundingBox.size.height * drawRect.height)
+
+            // Choose a uniform font size that fits both the box height and width without horizontal
+            // text-matrix distortion so PDFKit / Spotlight / Preview extract exact tokens without
+            // spurious intra-word spaces or right-edge mediaBox clipping.
+            let initialFontSize = max(4.0, targetHeight * 0.80)
+            var fontSize = initialFontSize
+            var ctLine = makeCTLine(text: text, fontSize: fontSize)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let lineWidth = CGFloat(CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading))
+
+            if lineWidth > availableWidth, lineWidth > 0.1 {
+                fontSize = max(2.0, initialFontSize * (availableWidth / lineWidth) * 0.98)
+                ctLine = makeCTLine(text: text, fontSize: fontSize)
+                ascent = 0
+                descent = 0
+                leading = 0
+                _ = CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading)
+            }
+
+            let verticalOffset = max(0, (targetHeight - (ascent + descent)) * 0.5)
+            let baselineY = targetY + verticalOffset + descent
+
+            context.setTextDrawingMode(.invisible)
+            context.textMatrix = CGAffineTransform(translationX: targetX, y: baselineY)
+            CTLineDraw(ctLine, context)
+        }
+    }
+
+    private func makeCTLine(text: String, fontSize: CGFloat) -> CTLine {
+        let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorFromContextAttributeName: true
+        ]
+        let attrString = CFAttributedStringCreate(nil, text as CFString, attrs as CFDictionary)!
+        return CTLineCreateWithAttributedString(attrString)
     }
 
     // MARK: - Layout Helpers

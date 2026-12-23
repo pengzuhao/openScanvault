@@ -6,8 +6,10 @@ import SwiftUI
 /// native Apple document camera scanning, and PhotosPicker import fallback.
 struct VaultHomeView: View {
     @Bindable var viewModel: VaultViewModel
+    @Bindable var lockManager: VaultLockManager
 
     @State private var showingFoldersSheet = false
+    @State private var showingSettingsSheet = false
     @State private var showingCamera = false
     @State private var showingUnsupportedCameraAlert = false
     @State private var photoPickerItems: [PhotosPickerItem] = []
@@ -61,11 +63,21 @@ struct VaultHomeView: View {
                 Task { await viewModel.refresh() }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         showingFoldersSheet = true
                     } label: {
                         Label("Folders", systemImage: "folder")
+                    }
+                    .disabled(viewModel.isBusy)
+
+                    Button {
+                        showingSettingsSheet = true
+                    } label: {
+                        Label(
+                            "Security & Settings",
+                            systemImage: lockManager.isLockEnabled ? "lock.shield.fill" : "lock.shield"
+                        )
                     }
                     .disabled(viewModel.isBusy)
                 }
@@ -97,6 +109,9 @@ struct VaultHomeView: View {
             }
             .sheet(isPresented: $showingFoldersSheet) {
                 FolderListView(viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                VaultSettingsView(lockManager: lockManager)
             }
             .fullScreenCover(isPresented: $showingCamera) {
                 DocumentCameraView(

@@ -8,6 +8,7 @@ import UIKit
 final class VaultViewModel {
     private let store: VaultStore
     private let enhancer = DocumentEnhancer()
+    private let perspectiveDetector = PerspectiveDetector()
     private let pdfGenerator = PDFGenerator()
     private let ocrService = OCRService()
 
@@ -250,6 +251,7 @@ final class VaultViewModel {
         pageID: UUID,
         filter: DocumentFilter? = nil,
         cropRect: CropRect? = nil,
+        perspectiveQuad: PerspectiveQuad?? = nil,
         rotationQuarterTurns: Int? = nil
     ) async -> ScannedDocument? {
         do {
@@ -258,10 +260,21 @@ final class VaultViewModel {
                 pageID: pageID,
                 filter: filter,
                 cropRect: cropRect,
+                perspectiveQuad: perspectiveQuad,
                 rotationQuarterTurns: rotationQuarterTurns
             )
             await refresh()
             return doc
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func detectPerspectiveQuad(documentID: UUID, pageID: UUID) async -> PerspectiveQuad? {
+        do {
+            let data = try await store.loadPageImageData(documentID: documentID, pageID: pageID)
+            return try await perspectiveDetector.detectQuad(in: data)
         } catch {
             errorMessage = error.localizedDescription
             return nil
@@ -297,6 +310,7 @@ final class VaultViewModel {
         page: ScannedPage,
         overrideFilter: DocumentFilter? = nil,
         overrideCrop: CropRect? = nil,
+        overridePerspectiveQuad: PerspectiveQuad?? = nil,
         overrideRotation: Int? = nil,
         maxDimension: CGFloat = 1200
     ) async -> UIImage? {
@@ -304,6 +318,7 @@ final class VaultViewModel {
             let data = try await store.loadPageImageData(documentID: documentID, pageID: page.id)
             let filter = overrideFilter ?? page.filter
             let crop = overrideCrop ?? page.cropRect
+            let quad: PerspectiveQuad? = overridePerspectiveQuad ?? page.perspectiveQuad
             let rotation = overrideRotation ?? page.rotationQuarterTurns
             let enhancer = self.enhancer
 
@@ -313,7 +328,8 @@ final class VaultViewModel {
                     decoded,
                     filter: filter,
                     cropRect: crop,
-                    rotationQuarterTurns: rotation
+                    rotationQuarterTurns: rotation,
+                    perspectiveQuad: quad
                 )
                 return UIImage.previewImage(from: processed, maxDimension: maxDimension)
             }.value
@@ -369,7 +385,8 @@ final class VaultViewModel {
                     decoded,
                     filter: page.filter,
                     cropRect: page.cropRect,
-                    rotationQuarterTurns: page.rotationQuarterTurns
+                    rotationQuarterTurns: page.rotationQuarterTurns,
+                    perspectiveQuad: page.perspectiveQuad
                 )
             }.value
 
@@ -377,7 +394,8 @@ final class VaultViewModel {
             return try await store.updatePage(
                 documentID: documentID,
                 pageID: page.id,
-                ocrText: result.fullText
+                ocrText: result.fullText,
+                ocrBlocks: result.textBlocks
             )
         } catch {
             errorMessage = error.localizedDescription

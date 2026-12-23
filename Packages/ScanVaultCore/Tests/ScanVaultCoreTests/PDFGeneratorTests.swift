@@ -75,4 +75,142 @@ struct PDFGeneratorTests {
         #expect(bounds.width == 300)
         #expect(bounds.height == 420)
     }
+
+    @Test("Embeds invisible searchable OCR text layer verifiable via PDFKit string extraction and search")
+    func searchablePDFEmbeddedInvisibleOCRTextLayer() throws {
+        let generator = PDFGenerator()
+        let whitePageData = try ImageCodec.encodeJPEG(makeSolidWhiteImage(width: 400, height: 560), quality: 0.95)
+
+        let page1Blocks = [
+            OCRTextBlock(
+                text: "INVOICE 2026-ACME",
+                confidence: 0.99,
+                boundingBox: CGRect(x: 0.08, y: 0.78, width: 0.62, height: 0.07)
+            ),
+            OCRTextBlock(
+                text: "北京电子发票 TOTAL 1420 USD",
+                confidence: 0.97,
+                boundingBox: CGRect(x: 0.08, y: 0.55, width: 0.75, height: 0.07)
+            )
+        ]
+        let page2Blocks = [
+            OCRTextBlock(
+                text: "CONFIDENTIAL CONTRACT APPENDIX",
+                confidence: 0.98,
+                boundingBox: CGRect(x: 0.10, y: 0.70, width: 0.70, height: 0.06)
+            )
+        ]
+
+        let pdfData = try generator.generatePDF(
+            pages: [
+                PDFPageInput(imageData: whitePageData, filter: .original, ocrBlocks: page1Blocks),
+                PDFPageInput(imageData: whitePageData, filter: .original, ocrBlocks: page2Blocks)
+            ],
+            options: PDFExportOptions(pageSize: .a4, title: "Searchable OCR Bundle")
+        )
+
+        let pdfDoc = try #require(PDFDocument(data: pdfData))
+        #expect(pdfDoc.pageCount == 2)
+
+        // Full document & per-page text extraction confirms embedded searchable text.
+        let fullText = pdfDoc.string ?? ""
+        #expect(fullText.contains("INVOICE 2026-ACME"))
+        #expect(fullText.contains("北京电子发票"))
+        #expect(fullText.contains("TOTAL 1420 USD"))
+        #expect(fullText.contains("CONFIDENTIAL CONTRACT APPENDIX"))
+
+        let page0Text = pdfDoc.page(at: 0)?.string ?? ""
+        let page1Text = pdfDoc.page(at: 1)?.string ?? ""
+        #expect(page0Text.contains("INVOICE 2026-ACME"))
+        #expect(!page0Text.contains("CONFIDENTIAL CONTRACT APPENDIX"))
+        #expect(page1Text.contains("CONFIDENTIAL CONTRACT APPENDIX"))
+
+        // PDFKit Cmd+F search matches the embedded invisible text.
+        let matches = pdfDoc.findString("2026-ACME", withOptions: .caseInsensitive)
+        #expect(!matches.isEmpty)
+
+        // Render page 0 to an RGB bitmap to verify the text layer is genuinely invisible (does not paint dark ink over white paper).
+        let page0 = try #require(pdfDoc.page(at: 0))
+        let renderedMinChannel = minimumRGBChannelWhenRendered(page: page0)
+        #expect(renderedMinChannel >= 245)
+    }
+
+    @Test("End-to-end Vision OCR -> VaultStore persistence -> searchable PDF export embeds recognized text")
+    func endToEndVisionOCRToSearchablePDF() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScanVaultSearchablePDF-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let image = TestImageFactory.makeTextDocumentImage(lines: [
+            "SCANVAULT SEARCHABLE",
+            "RECEIPT 99420"
+        ])
+        let jpeg = try ImageCodec.encodeJPEG(image, quality: 0.92)
+
+        let ocrService = OCRService()
+        let ocrResult = try await ocrService.recognizeText(in: image, configuration: .default)
+        #expect(!ocrResult.textBlocks.isEmpty)
+
+        let store = try VaultStore(rootURL: root)
+        let doc = try await store.createDocument(title: "OCR Receipt", pageImages: [jpeg])
+        _ = try await store.updatePage(
+            documentID: doc.id,
+            pageID: doc.pages[0].id,
+            ocrText: ocrResult.fullText,
+            ocrBlocks: ocrResult.textBlocks
+        )
+
+        // Reload VaultStore from disk to confirm ocrBlocks persistence.
+        let reloaded = try VaultStore(rootURL: root)
+        let inputs = try await reloaded.pdfInputs(for: doc.id)
+        #expect(inputs.count == 1)
+        #expect(!inputs[0].ocrBlocks.isEmpty)
+
+        let pdfData = try PDFGenerator().generatePDF(pages: inputs, options: PDFExportOptions(pageSize: .a4))
+        let pdfDoc = try #require(PDFDocument(data: pdfData))
+        let extracted = (pdfDoc.string ?? "").uppercased()
+        #expect(extracted.contains("SCANVAULT") || extracted.contains("SEARCHABLE"))
+        #expect(extracted.contains("99420"))
+    }
+
+    private func makeSolidWhiteImage(width: Int, height: Int) -> CGImage {
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()!
+    }
+
+    private func minimumRGBChannelWhenRendered(page: PDFPage) -> UInt8 {
+        let bounds = page.bounds(for: .mediaBox)
+        let width = max(1, Int(bounds.width / 2))
+        let height = max(1, Int(bounds.height / 2))
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.scaleBy(x: 0.5, y: 0.5)
+        page.draw(with: .mediaBox, to: ctx)
+
+        var minChannel: UInt8 = 255
+        for i in 0..<(width * height) {
+            minChannel = min(minChannel, pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2])
+        }
+        return minChannel
+    }
 }

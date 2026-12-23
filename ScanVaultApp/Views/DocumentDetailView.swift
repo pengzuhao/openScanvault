@@ -111,7 +111,7 @@ struct DocumentDetailView: View {
                                     .foregroundStyle(.tertiary)
                             }
                         }
-                        .task(id: "\(page.id)-\(page.filter.rawValue)-\(page.rotationQuarterTurns)-\(page.cropRect.x)-\(page.cropRect.y)-\(page.cropRect.width)-\(page.cropRect.height)") {
+                        .task(id: "\(page.id)-\(page.filter.rawValue)-\(page.rotationQuarterTurns)-\(page.cropRect.x)-\(page.cropRect.y)-\(page.cropRect.width)-\(page.cropRect.height)-\(String(describing: page.perspectiveQuad))") {
                             if let img = await viewModel.renderPreview(
                                 documentID: document.id,
                                 page: page,

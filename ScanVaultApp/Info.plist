@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>ScanVault uses the camera to scan paper documents completely offline with automatic edge detection and perspective correction.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>ScanVault uses Face ID to protect your offline scanned documents with biometric vault lock.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>ScanVault accesses selected photos so you can import, enhance, OCR, and convert them into watermark-free PDFs offline.</string>
 	<key>UIApplicationSceneManifest</key>

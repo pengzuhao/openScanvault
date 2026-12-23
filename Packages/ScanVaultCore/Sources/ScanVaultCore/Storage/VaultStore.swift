@@ -285,8 +285,10 @@ public actor VaultStore {
         pageID: UUID,
         filter: DocumentFilter? = nil,
         cropRect: CropRect? = nil,
+        perspectiveQuad: PerspectiveQuad?? = nil,
         rotationQuarterTurns: Int? = nil,
-        ocrText: String? = nil
+        ocrText: String? = nil,
+        ocrBlocks: [OCRTextBlock]? = nil
     ) throws -> ScannedDocument {
         guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
             throw VaultStoreError.documentNotFound(documentID)
@@ -300,12 +302,25 @@ public actor VaultStore {
         if let cropRect {
             manifest.documents[docIdx].pages[pageIdx].cropRect = cropRect
         }
+        if let perspectiveQuadUpdate = perspectiveQuad {
+            if let quad = perspectiveQuadUpdate, !quad.isFull {
+                manifest.documents[docIdx].pages[pageIdx].perspectiveQuad = quad.normalized()
+            } else {
+                manifest.documents[docIdx].pages[pageIdx].perspectiveQuad = nil
+            }
+        }
         if let rotationQuarterTurns {
             manifest.documents[docIdx].pages[pageIdx].rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4
         }
         if let ocrText {
             manifest.documents[docIdx].pages[pageIdx].ocrText = ocrText
             manifest.documents[docIdx].pages[pageIdx].ocrUpdatedAt = Date()
+        }
+        if let ocrBlocks {
+            manifest.documents[docIdx].pages[pageIdx].ocrBlocks = ocrBlocks
+            if ocrText == nil {
+                manifest.documents[docIdx].pages[pageIdx].ocrUpdatedAt = Date()
+            }
         }
         manifest.documents[docIdx].updatedAt = Date()
         try persist()
@@ -413,7 +428,9 @@ public actor VaultStore {
                 imageData: data,
                 filter: page.filter,
                 cropRect: page.cropRect,
-                rotationQuarterTurns: page.rotationQuarterTurns
+                perspectiveQuad: page.perspectiveQuad,
+                rotationQuarterTurns: page.rotationQuarterTurns,
+                ocrBlocks: page.ocrBlocks
             )
         }
     }
