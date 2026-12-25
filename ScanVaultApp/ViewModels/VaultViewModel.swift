@@ -6,6 +6,17 @@ import UIKit
 @MainActor
 @Observable
 final class VaultViewModel {
+    private static let titleDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static var exportsRootDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScanVaultExports", isDirectory: true)
+    }
+
     private let store: VaultStore
     private let enhancer = DocumentEnhancer()
     private let perspectiveDetector = PerspectiveDetector()
@@ -20,10 +31,14 @@ final class VaultViewModel {
     var selectedTag: String? = nil
     var searchQuery: String = ""
 
-    var isBusy: Bool = false
+    private var busyCount: Int = 0
+    var isBusy: Bool { busyCount > 0 }
     var busyMessage: String = ""
     var errorMessage: String? = nil
     var statusMessage: String? = nil
+
+    private var searchGeneration: UInt64 = 0
+    private var statusDismissTask: Task<Void, Never>?
 
     init(store: VaultStore) {
         self.store = store
@@ -47,8 +62,10 @@ final class VaultViewModel {
 
     func showStatus(_ message: String) {
         statusMessage = message
-        Task { @MainActor [weak self] in
+        statusDismissTask?.cancel()
+        statusDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
             if self?.statusMessage == message {
                 self?.statusMessage = nil
             }
@@ -56,13 +73,15 @@ final class VaultViewModel {
     }
 
     func beginLoading(message: String) {
-        isBusy = true
+        busyCount += 1
         busyMessage = message
     }
 
     func endLoading() {
-        isBusy = false
-        busyMessage = ""
+        busyCount = max(0, busyCount - 1)
+        if busyCount == 0 {
+            busyMessage = ""
+        }
     }
 
     var currentFolderTitle: String {
@@ -77,13 +96,40 @@ final class VaultViewModel {
     }
 
     func refresh() async {
-        folders = await store.listFolders()
-        allTags = await store.allTags()
-        searchHits = await store.search(
-            query: searchQuery,
-            folderFilter: selectedFolderFilter,
-            requiredTag: selectedTag
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        let query = searchQuery
+        let folderFilter = selectedFolderFilter
+        let tag = selectedTag
+
+        let latestFolders = await store.listFolders()
+        let latestTags = await store.allTags()
+        let latestHits = await store.search(
+            query: query,
+            folderFilter: folderFilter,
+            requiredTag: tag
         )
+        guard generation == searchGeneration else { return }
+        folders = latestFolders
+        allTags = latestTags
+        searchHits = latestHits
+    }
+
+    /// Lightweight search refresh for keystroke updates without re-querying folders or tags.
+    func refreshSearch() async {
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        let query = searchQuery
+        let folderFilter = selectedFolderFilter
+        let tag = selectedTag
+
+        let latestHits = await store.search(
+            query: query,
+            folderFilter: folderFilter,
+            requiredTag: tag
+        )
+        guard generation == searchGeneration else { return }
+        searchHits = latestHits
     }
 
     func document(id: UUID) async -> ScannedDocument? {
@@ -136,20 +182,14 @@ final class VaultViewModel {
         autoOCR: Bool = true
     ) async -> ScannedDocument? {
         guard !images.isEmpty else { return nil }
-        isBusy = true
-        busyMessage = "Saving scan…"
-        defer {
-            isBusy = false
-            busyMessage = ""
-        }
+        beginLoading(message: "Saving scan…")
+        defer { endLoading() }
 
         let resolvedTitle: String
         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolvedTitle = title
         } else {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd HH:mm"
-            resolvedTitle = "Scan \(formatter.string(from: Date()))"
+            resolvedTitle = "Scan \(Self.titleDateFormatter.string(from: Date()))"
         }
 
         let targetFolderID: UUID?
@@ -182,12 +222,8 @@ final class VaultViewModel {
 
     func appendPages(to documentID: UUID, images: [Data], autoOCR: Bool = true) async -> ScannedDocument? {
         guard !images.isEmpty else { return nil }
-        isBusy = true
-        busyMessage = "Adding pages…"
-        defer {
-            isBusy = false
-            busyMessage = ""
-        }
+        beginLoading(message: "Adding pages…")
+        defer { endLoading() }
 
         do {
             let previousIDs = Set((await store.document(id: documentID))?.pages.map(\.id) ?? [])
@@ -323,7 +359,12 @@ final class VaultViewModel {
             let enhancer = self.enhancer
 
             return try await Task.detached(priority: .userInitiated) {
-                let decoded = try ImageCodec.decodeCGImage(from: data)
+                try Task.checkCancellation()
+                // Downsample before CoreImage filtering to avoid multi-gigabyte peak RAM when
+                // rendering thumbnails or previews of high-resolution camera photos.
+                let needsHeadroom = !crop.isFull || (quad != nil && !(quad?.isFull ?? true))
+                let decodeCap = max(64, Int((needsHeadroom ? maxDimension * 2.0 : maxDimension).rounded(.up)))
+                let decoded = try ImageCodec.decodeDownsampledCGImage(from: data, maxPixelSize: decodeCap)
                 let processed = try enhancer.process(
                     decoded,
                     filter: filter,
@@ -341,12 +382,8 @@ final class VaultViewModel {
     // MARK: - Offline OCR
 
     func runOCR(documentID: UUID, page: ScannedPage) async -> ScannedDocument? {
-        isBusy = true
-        busyMessage = "Extracting text offline…"
-        defer {
-            isBusy = false
-            busyMessage = ""
-        }
+        beginLoading(message: "Extracting text offline…")
+        defer { endLoading() }
         let doc = await runOCRForSinglePage(documentID: documentID, page: page)
         await refresh()
         return doc
@@ -354,12 +391,8 @@ final class VaultViewModel {
 
     func runOCRForAllPages(documentID: UUID) async -> ScannedDocument? {
         guard let doc = await store.document(id: documentID) else { return nil }
-        isBusy = true
-        busyMessage = "Extracting text across \(doc.pages.count) page(s)…"
-        defer {
-            isBusy = false
-            busyMessage = ""
-        }
+        beginLoading(message: "Extracting text across \(doc.pages.count) page(s)…")
+        defer { endLoading() }
         let updated = await performOCRForAllPages(document: doc)
         await refresh()
         return updated
@@ -407,17 +440,15 @@ final class VaultViewModel {
 
     func exportPDF(documentID: UUID, pageSize: PDFPageSize = .a4) async -> URL? {
         guard let doc = await store.document(id: documentID) else { return nil }
-        isBusy = true
-        busyMessage = "Building watermark-free PDF…"
-        defer {
-            isBusy = false
-            busyMessage = ""
-        }
+        beginLoading(message: "Building watermark-free PDF…")
+        defer { endLoading() }
 
         do {
-            let inputs = try await store.pdfInputs(for: documentID)
+            let inputs = try await store.pdfStreamingInputs(for: documentID)
             let safeName = sanitizeFilename(doc.title)
-            let exportURL = FileManager.default.temporaryDirectory
+            let sessionDir = Self.exportsRootDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let exportURL = sessionDir
                 .appendingPathComponent("\(safeName).pdf", isDirectory: false)
             let options = PDFExportOptions(
                 pageSize: pageSize,
@@ -431,6 +462,26 @@ final class VaultViewModel {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    /// Removes a temporary exported PDF and its isolated session directory after sharing finishes.
+    func cleanupExportedPDF(at url: URL) {
+        let sessionDir = url.deletingLastPathComponent()
+        let canonicalExportsRoot = Self.exportsRootDirectory.resolvingSymlinksInPath().path
+        let canonicalSessionPath = sessionDir.resolvingSymlinksInPath().path
+        if canonicalSessionPath.hasPrefix(canonicalExportsRoot + "/") {
+            try? FileManager.default.removeItem(at: sessionDir)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Sweeps any leftover exported PDFs from prior sessions (e.g., if terminated while Share Sheet was open).
+    func cleanupStaleExports() {
+        let exportsDir = Self.exportsRootDirectory
+        if FileManager.default.fileExists(atPath: exportsDir.path) {
+            try? FileManager.default.removeItem(at: exportsDir)
         }
     }
 

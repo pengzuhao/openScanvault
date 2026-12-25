@@ -40,8 +40,10 @@ public struct PDFExportOptions: Sendable {
         embedSearchableOCRText: Bool = true
     ) {
         self.pageSize = pageSize
-        self.marginPoints = max(0, marginPoints)
-        self.jpegQuality = min(max(jpegQuality, 0.2), 1.0)
+        let safeMargin = marginPoints.isFinite ? marginPoints : 18
+        let safeQuality = jpegQuality.isFinite ? jpegQuality : 0.85
+        self.marginPoints = max(0, safeMargin)
+        self.jpegQuality = min(max(safeQuality, 0.2), 1.0)
         self.title = title
         self.subject = subject
         self.keywords = keywords
@@ -51,6 +53,9 @@ public struct PDFExportOptions: Sendable {
 
 public struct PDFPageInput: Sendable {
     public let imageData: Data
+    /// Optional on-disk image URL allowing streaming page reads inside `autoreleasepool` without
+    /// pre-loading every page into memory simultaneously.
+    public let imageURL: URL?
     public let filter: DocumentFilter
     public let cropRect: CropRect
     public let perspectiveQuad: PerspectiveQuad?
@@ -66,11 +71,36 @@ public struct PDFPageInput: Sendable {
         ocrBlocks: [OCRTextBlock] = []
     ) {
         self.imageData = imageData
+        self.imageURL = nil
         self.filter = filter
         self.cropRect = cropRect
         self.perspectiveQuad = perspectiveQuad
         self.rotationQuarterTurns = rotationQuarterTurns
         self.ocrBlocks = ocrBlocks
+    }
+
+    public init(
+        imageURL: URL,
+        filter: DocumentFilter = .original,
+        cropRect: CropRect = .full,
+        perspectiveQuad: PerspectiveQuad? = nil,
+        rotationQuarterTurns: Int = 0,
+        ocrBlocks: [OCRTextBlock] = []
+    ) {
+        self.imageData = Data()
+        self.imageURL = imageURL
+        self.filter = filter
+        self.cropRect = cropRect
+        self.perspectiveQuad = perspectiveQuad
+        self.rotationQuarterTurns = rotationQuarterTurns
+        self.ocrBlocks = ocrBlocks
+    }
+
+    func resolveImageData() throws -> Data {
+        if let imageURL {
+            return try Data(contentsOf: imageURL)
+        }
+        return imageData
     }
 }
 
@@ -113,6 +143,138 @@ public final class PDFGenerator: @unchecked Sendable {
             throw PDFGeneratorError.contextCreationFailed
         }
 
+        let auxiliaryInfo = buildAuxiliaryInfo(options: options)
+        let renderedCount = try render(pages: pages, options: options) { initialMediaBox in
+            CGContext(
+                consumer: consumer,
+                mediaBox: &initialMediaBox,
+                auxiliaryInfo as CFDictionary
+            )
+        }
+
+        let result = pdfData as Data
+        // Verify with PDFKit that the output is valid and matches page count.
+        guard renderedCount == pages.count,
+              let verified = PDFDocument(data: result),
+              verified.pageCount == pages.count else {
+            throw PDFGeneratorError.invalidOutputDocument
+        }
+        return result
+    }
+
+    /// Builds a watermark-free multi-page PDF directly from pre-processed `CGImage` pages.
+    public func generatePDF(
+        from images: [CGImage],
+        ocrBlocksPerPage: [[OCRTextBlock]] = [],
+        options: PDFExportOptions = PDFExportOptions()
+    ) throws -> Data {
+        guard !images.isEmpty else {
+            throw PDFGeneratorError.noPages
+        }
+        guard images.allSatisfy({ $0.width > 0 && $0.height > 0 }) else {
+            throw DocumentEnhancerError.emptyImage
+        }
+
+        let pdfData = NSMutableData()
+        guard let consumer = CGDataConsumer(data: pdfData as CFMutableData) else {
+            throw PDFGeneratorError.contextCreationFailed
+        }
+
+        let auxiliaryInfo = buildAuxiliaryInfo(options: options)
+
+        var initialMediaBox = mediaBox(for: images[0], pageSize: options.pageSize)
+        guard let context = CGContext(
+            consumer: consumer,
+            mediaBox: &initialMediaBox,
+            auxiliaryInfo as CFDictionary
+        ) else {
+            throw PDFGeneratorError.contextCreationFailed
+        }
+
+        for (index, image) in images.enumerated() {
+            autoreleasepool {
+                var pageBox = mediaBox(for: image, pageSize: options.pageSize)
+                let boxData = withUnsafeBytes(of: &pageBox) { Data($0) }
+                let boxDict: [CFString: Any] = [
+                    kCGPDFContextMediaBox: boxData
+                ]
+                context.beginPDFPage(boxDict as CFDictionary)
+
+                // Crisp white paper background.
+                context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                context.fill(pageBox)
+
+                let drawRect = fittedRect(
+                    imageWidth: CGFloat(image.width),
+                    imageHeight: CGFloat(image.height),
+                    in: pageBox,
+                    margin: options.pageSize == .fitToImage ? 0 : options.marginPoints
+                )
+                context.interpolationQuality = .high
+                context.draw(image, in: drawRect)
+
+                if options.embedSearchableOCRText,
+                   index < ocrBlocksPerPage.count,
+                   !ocrBlocksPerPage[index].isEmpty {
+                    drawInvisibleOCRTextLayer(ocrBlocksPerPage[index], in: drawRect, context: context)
+                }
+
+                context.endPDFPage()
+            }
+        }
+
+        context.closePDF()
+
+        let result = pdfData as Data
+        // Verify with PDFKit that the output is valid and matches page count.
+        guard let verified = PDFDocument(data: result), verified.pageCount == images.count else {
+            throw PDFGeneratorError.invalidOutputDocument
+        }
+        return result
+    }
+
+    /// Generates a watermark-free PDF by streaming directly to a sibling temporary file and atomically
+    /// moving it to `destinationURL`, avoiding double-buffering large multi-page PDFs in memory.
+    @discardableResult
+    public func exportPDF(
+        pages: [PDFPageInput],
+        to destinationURL: URL,
+        options: PDFExportOptions = PDFExportOptions()
+    ) throws -> URL {
+        guard !pages.isEmpty else {
+            throw PDFGeneratorError.noPages
+        }
+        let fileManager = FileManager.default
+        let parent = destinationURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let tempURL = parent.appendingPathComponent(".\(UUID().uuidString).pdf.tmp", isDirectory: false)
+        defer { try? fileManager.removeItem(at: tempURL) }
+
+        let auxiliaryInfo = buildAuxiliaryInfo(options: options)
+        let renderedCount = try render(pages: pages, options: options) { initialMediaBox in
+            CGContext(
+                tempURL as CFURL,
+                mediaBox: &initialMediaBox,
+                auxiliaryInfo as CFDictionary
+            )
+        }
+
+        guard renderedCount == pages.count,
+              let verified = PDFDocument(url: tempURL),
+              verified.pageCount == pages.count else {
+            throw PDFGeneratorError.invalidOutputDocument
+        }
+
+        if fileManager.fileExists(atPath: destinationURL.path) {
+            _ = try fileManager.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } else {
+            try fileManager.moveItem(at: tempURL, to: destinationURL)
+        }
+        return destinationURL
+    }
+
+    private func buildAuxiliaryInfo(options: PDFExportOptions) -> [CFString: Any] {
         var auxiliaryInfo: [CFString: Any] = [
             kCGPDFContextTitle: options.title,
             kCGPDFContextCreator: "ScanVault"
@@ -123,13 +285,21 @@ public final class PDFGenerator: @unchecked Sendable {
         if !options.keywords.isEmpty {
             auxiliaryInfo[kCGPDFContextKeywords] = options.keywords.joined(separator: ", ")
         }
+        return auxiliaryInfo
+    }
 
+    private func render(
+        pages: [PDFPageInput],
+        options: PDFExportOptions,
+        makeContext: (inout CGRect) -> CGContext?
+    ) throws -> Int {
         var context: CGContext?
         var renderedCount = 0
 
         for page in pages {
             try autoreleasepool {
-                let decoded = try ImageCodec.decodeCGImage(from: page.imageData)
+                let rawData = try page.resolveImageData()
+                let decoded = try ImageCodec.decodeCGImage(from: rawData)
                 let enhanced = try enhancer.process(
                     decoded,
                     filter: page.filter,
@@ -137,18 +307,28 @@ public final class PDFGenerator: @unchecked Sendable {
                     rotationQuarterTurns: page.rotationQuarterTurns,
                     perspectiveQuad: page.perspectiveQuad
                 )
-                // Re-encode at target JPEG quality so PDFs stay compact without watermarks or bloat.
+                // Re-encode at target JPEG quality and wrap directly via JPEG CGDataProvider so
+                // CoreGraphics embeds the compressed DCT stream without decoding back to an RGBA bitmap.
                 let jpegData = try ImageCodec.encodeJPEG(enhanced, quality: options.jpegQuality)
-                let compressedImage = try ImageCodec.decodeCGImage(from: jpegData)
+                let compressedImage: CGImage
+                if let provider = CGDataProvider(data: jpegData as CFData),
+                   let directJPEG = CGImage(
+                       jpegDataProviderSource: provider,
+                       decode: nil,
+                       shouldInterpolate: true,
+                       intent: .defaultIntent
+                   ),
+                   directJPEG.width > 0,
+                   directJPEG.height > 0 {
+                    compressedImage = directJPEG
+                } else {
+                    compressedImage = try ImageCodec.decodeCGImage(from: jpegData)
+                }
 
                 var pageBox = mediaBox(for: compressedImage, pageSize: options.pageSize)
                 if context == nil {
                     var initialMediaBox = pageBox
-                    guard let created = CGContext(
-                        consumer: consumer,
-                        mediaBox: &initialMediaBox,
-                        auxiliaryInfo as CFDictionary
-                    ) else {
+                    guard let created = makeContext(&initialMediaBox) else {
                         throw PDFGeneratorError.contextCreationFailed
                     }
                     context = created
@@ -185,104 +365,7 @@ public final class PDFGenerator: @unchecked Sendable {
         }
 
         context?.closePDF()
-
-        let result = pdfData as Data
-        // Verify with PDFKit that the output is valid and matches page count.
-        guard renderedCount == pages.count,
-              let verified = PDFDocument(data: result),
-              verified.pageCount == pages.count else {
-            throw PDFGeneratorError.invalidOutputDocument
-        }
-        return result
-    }
-
-    /// Builds a watermark-free multi-page PDF directly from pre-processed `CGImage` pages.
-    public func generatePDF(
-        from images: [CGImage],
-        ocrBlocksPerPage: [[OCRTextBlock]] = [],
-        options: PDFExportOptions = PDFExportOptions()
-    ) throws -> Data {
-        guard !images.isEmpty else {
-            throw PDFGeneratorError.noPages
-        }
-
-        let pdfData = NSMutableData()
-        guard let consumer = CGDataConsumer(data: pdfData as CFMutableData) else {
-            throw PDFGeneratorError.contextCreationFailed
-        }
-
-        var auxiliaryInfo: [CFString: Any] = [
-            kCGPDFContextTitle: options.title,
-            kCGPDFContextCreator: "ScanVault"
-        ]
-        if !options.subject.isEmpty {
-            auxiliaryInfo[kCGPDFContextSubject] = options.subject
-        }
-        if !options.keywords.isEmpty {
-            auxiliaryInfo[kCGPDFContextKeywords] = options.keywords.joined(separator: ", ")
-        }
-
-        var initialMediaBox = mediaBox(for: images[0], pageSize: options.pageSize)
-        guard let context = CGContext(
-            consumer: consumer,
-            mediaBox: &initialMediaBox,
-            auxiliaryInfo as CFDictionary
-        ) else {
-            throw PDFGeneratorError.contextCreationFailed
-        }
-
-        for (index, image) in images.enumerated() {
-            var pageBox = mediaBox(for: image, pageSize: options.pageSize)
-            let boxData = withUnsafeBytes(of: &pageBox) { Data($0) }
-            let boxDict: [CFString: Any] = [
-                kCGPDFContextMediaBox: boxData
-            ]
-            context.beginPDFPage(boxDict as CFDictionary)
-
-            // Crisp white paper background.
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            context.fill(pageBox)
-
-            let drawRect = fittedRect(
-                imageWidth: CGFloat(image.width),
-                imageHeight: CGFloat(image.height),
-                in: pageBox,
-                margin: options.pageSize == .fitToImage ? 0 : options.marginPoints
-            )
-            context.interpolationQuality = .high
-            context.draw(image, in: drawRect)
-
-            if options.embedSearchableOCRText,
-               index < ocrBlocksPerPage.count,
-               !ocrBlocksPerPage[index].isEmpty {
-                drawInvisibleOCRTextLayer(ocrBlocksPerPage[index], in: drawRect, context: context)
-            }
-
-            context.endPDFPage()
-        }
-
-        context.closePDF()
-
-        let result = pdfData as Data
-        // Verify with PDFKit that the output is valid and matches page count.
-        guard let verified = PDFDocument(data: result), verified.pageCount == images.count else {
-            throw PDFGeneratorError.invalidOutputDocument
-        }
-        return result
-    }
-
-    /// Generates a watermark-free PDF and writes it atomically to `destinationURL`.
-    @discardableResult
-    public func exportPDF(
-        pages: [PDFPageInput],
-        to destinationURL: URL,
-        options: PDFExportOptions = PDFExportOptions()
-    ) throws -> URL {
-        let data = try generatePDF(pages: pages, options: options)
-        let parent = destinationURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        try data.write(to: destinationURL, options: .atomic)
-        return destinationURL
+        return renderedCount
     }
 
     // MARK: - Searchable Invisible OCR Text Layer
@@ -317,10 +400,17 @@ public final class PDFGenerator: @unchecked Sendable {
             let text = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
 
-            let targetX = drawRect.minX + block.boundingBox.origin.x * drawRect.width
-            let targetY = drawRect.minY + block.boundingBox.origin.y * drawRect.height
-            let availableWidth = max(4.0, min(block.boundingBox.size.width * drawRect.width, drawRect.maxX - targetX))
-            let targetHeight = max(4.0, block.boundingBox.size.height * drawRect.height)
+            let bx = block.boundingBox.origin.x.isFinite ? min(max(block.boundingBox.origin.x, 0), 0.99) : 0
+            let by = block.boundingBox.origin.y.isFinite ? min(max(block.boundingBox.origin.y, 0), 0.99) : 0
+            let bw = block.boundingBox.size.width.isFinite ? min(max(block.boundingBox.size.width, 0), 1.0 - bx) : 0
+            let bh = block.boundingBox.size.height.isFinite ? min(max(block.boundingBox.size.height, 0), 1.0 - by) : 0
+
+            let targetX = drawRect.minX + bx * drawRect.width
+            let targetY = drawRect.minY + by * drawRect.height
+            let remainingWidth = max(4.0, drawRect.maxX - targetX)
+            let desiredWidth = bw > 0 ? bw * drawRect.width : remainingWidth
+            let availableWidth = max(4.0, min(desiredWidth, remainingWidth))
+            let targetHeight = max(4.0, min(bh > 0 ? bh * drawRect.height : 12.0, drawRect.maxY - targetY))
 
             // Choose a uniform font size that fits both the box height and width without horizontal
             // text-matrix distortion so PDFKit / Spotlight / Preview extract exact tokens without
@@ -343,7 +433,8 @@ public final class PDFGenerator: @unchecked Sendable {
             }
 
             let verticalOffset = max(0, (targetHeight - (ascent + descent)) * 0.5)
-            let baselineY = targetY + verticalOffset + descent
+            let baselineY = min(drawRect.maxY, targetY + verticalOffset + descent)
+            guard targetX.isFinite, baselineY.isFinite else { continue }
 
             context.setTextDrawingMode(.invisible)
             context.textMatrix = CGAffineTransform(translationX: targetX, y: baselineY)
@@ -371,7 +462,16 @@ public final class PDFGenerator: @unchecked Sendable {
             }
             return CGRect(origin: .zero, size: fixed)
         }
-        return CGRect(x: 0, y: 0, width: max(1, CGFloat(image.width)), height: max(1, CGFloat(image.height)))
+        // Cap fitToImage at the PDF ISO 32000-1 maximum page boundary (14,400 pt) while keeping aspect ratio.
+        let maxPDFDimension: CGFloat = 14_400
+        let rawWidth = max(1, CGFloat(image.width))
+        let rawHeight = max(1, CGFloat(image.height))
+        let longest = max(rawWidth, rawHeight)
+        if longest > maxPDFDimension {
+            let scale = maxPDFDimension / longest
+            return CGRect(x: 0, y: 0, width: max(1, rawWidth * scale), height: max(1, rawHeight * scale))
+        }
+        return CGRect(x: 0, y: 0, width: rawWidth, height: rawHeight)
     }
 
     private func fittedRect(

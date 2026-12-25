@@ -1,6 +1,7 @@
 import ScanVaultCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Interactive page editor with live CoreImage filter preview, 4-corner perspective correction
 /// with Vision auto-rectangle detection, crop trim sliders, 90-degree rotation, and offline OCR.
@@ -287,7 +288,13 @@ struct PageEditorView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        UIPasteboard.general.string = ocrText
+                        UIPasteboard.general.setItems(
+                            [[UTType.plainText.identifier: ocrText]],
+                            options: [
+                                .localOnly: true,
+                                .expirationDate: Date().addingTimeInterval(120)
+                            ]
+                        )
                         copiedOCR = true
                         Task {
                             try? await Task.sleep(for: .seconds(2))
@@ -415,10 +422,9 @@ struct PageEditorView: View {
     }
 
     private func resetPerspective() {
-        appliedPerspectiveQuad = nil
         withAnimation {
             draftPerspectiveQuad = .full
-            perspectiveHint = "Reset to full un-warped page."
+            perspectiveHint = "Reset draft to full un-warped page. Tap Straighten to apply."
         }
     }
 

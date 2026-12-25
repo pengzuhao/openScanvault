@@ -6,7 +6,7 @@ struct VaultLockOverlayView: View {
     @Bindable var lockManager: VaultLockManager
     let isSceneActive: Bool
 
-    @State private var hasAutoPromptedForCurrentLock = false
+    @State private var lastAutoPromptedGeneration: UInt64?
 
     var body: some View {
         ZStack {
@@ -69,20 +69,24 @@ struct VaultLockOverlayView: View {
         .onChange(of: isSceneActive) { _, active in
             if active {
                 triggerAutoPromptIfNeeded()
-            } else {
-                hasAutoPromptedForCurrentLock = false
+            }
+        }
+        .onChange(of: lockManager.lockGeneration) { _, _ in
+            if isSceneActive {
+                triggerAutoPromptIfNeeded()
             }
         }
     }
 
     private func triggerAutoPromptIfNeeded() {
+        let currentGeneration = lockManager.lockGeneration
         guard isSceneActive,
               lockManager.isLocked,
               !lockManager.isAuthenticating,
-              !hasAutoPromptedForCurrentLock else {
+              lastAutoPromptedGeneration != currentGeneration else {
             return
         }
-        hasAutoPromptedForCurrentLock = true
+        lastAutoPromptedGeneration = currentGeneration
         Task {
             _ = await lockManager.unlock()
         }

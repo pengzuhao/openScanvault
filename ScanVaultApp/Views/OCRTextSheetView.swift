@@ -1,6 +1,7 @@
 import ScanVaultCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Displays offline-extracted OCR text across all pages with one-tap clipboard copy.
 struct OCRTextSheetView: View {
@@ -97,7 +98,13 @@ struct OCRTextSheetView: View {
     }
 
     private func copyToClipboard(_ text: String, target: String) {
-        UIPasteboard.general.string = text
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: text]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(120)
+            ]
+        )
         copiedTarget = target
         Task {
             try? await Task.sleep(for: .seconds(2))

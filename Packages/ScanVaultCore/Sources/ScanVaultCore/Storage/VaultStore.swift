@@ -6,6 +6,9 @@ public enum VaultStoreError: Error, LocalizedError, Sendable {
     case pageNotFound(UUID)
     case emptyName
     case imageNotFound(URL)
+    case invalidPath(String)
+    case invalidPerspectiveQuad
+    case corruptedManifest(String)
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +17,9 @@ public enum VaultStoreError: Error, LocalizedError, Sendable {
         case .pageNotFound(let id): return "Page not found: \(id)"
         case .emptyName: return "Name cannot be empty."
         case .imageNotFound(let url): return "Page image file missing at \(url.path)."
+        case .invalidPath(let path): return "Resolved file path escapes vault boundary: \(path)"
+        case .invalidPerspectiveQuad: return "Perspective quadrilateral is invalid or degenerate."
+        case .corruptedManifest(let reason): return "Vault manifest is corrupted and could not be recovered: \(reason)"
         }
     }
 }
@@ -28,17 +34,21 @@ private struct VaultManifest: Codable, Sendable {
 public actor VaultStore {
     public let rootURL: URL
     private let manifestURL: URL
+    private let backupManifestURL: URL
     private let pagesRootURL: URL
+    private let canonicalPagesRootPath: String
     private let fileManager: FileManager
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let searchIndex = SearchIndex()
 
     private var manifest: VaultManifest
+    private var preparedSearchCache: [UUID: SearchIndex.PreparedDocument] = [:]
 
     public init(rootURL: URL, fileManager: FileManager = .default) throws {
         self.rootURL = rootURL
         self.manifestURL = rootURL.appendingPathComponent("vault.json", isDirectory: false)
+        self.backupManifestURL = rootURL.appendingPathComponent("vault.json.bak", isDirectory: false)
         self.pagesRootURL = rootURL.appendingPathComponent("pages", isDirectory: true)
         self.fileManager = fileManager
 
@@ -53,15 +63,45 @@ public actor VaultStore {
 
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: pagesRootURL, withIntermediateDirectories: true)
+        self.canonicalPagesRootPath = pagesRootURL.resolvingSymlinksInPath().path
 
         if fileManager.fileExists(atPath: manifestURL.path) {
-            let data = try Data(contentsOf: manifestURL)
-            self.manifest = try decoder.decode(VaultManifest.self, from: data)
+            do {
+                let data = try Data(contentsOf: manifestURL)
+                self.manifest = try decoder.decode(VaultManifest.self, from: data)
+            } catch let primaryError {
+                // Attempt automatic recovery from rolling backup if primary manifest is corrupted.
+                if fileManager.fileExists(atPath: backupManifestURL.path),
+                   let backupData = try? Data(contentsOf: backupManifestURL),
+                   let recovered = try? decoder.decode(VaultManifest.self, from: backupData) {
+                    let quarantineName = "vault.corrupted-\(Int(Date().timeIntervalSince1970)).json"
+                    let quarantineURL = rootURL.appendingPathComponent(quarantineName, isDirectory: false)
+                    try? fileManager.moveItem(at: manifestURL, to: quarantineURL)
+                    self.manifest = recovered
+                    let restoredData = try encoder.encode(recovered)
+                    try Self.writeProtectedData(restoredData, to: manifestURL)
+                } else {
+                    throw VaultStoreError.corruptedManifest(primaryError.localizedDescription)
+                }
+            }
+        } else if fileManager.fileExists(atPath: backupManifestURL.path),
+                  let backupData = try? Data(contentsOf: backupManifestURL),
+                  let recovered = try? decoder.decode(VaultManifest.self, from: backupData) {
+            self.manifest = recovered
+            let restoredData = try encoder.encode(recovered)
+            try Self.writeProtectedData(restoredData, to: manifestURL)
         } else {
             self.manifest = VaultManifest()
             let data = try encoder.encode(self.manifest)
-            try data.write(to: manifestURL, options: .atomic)
+            try Self.writeProtectedData(data, to: manifestURL)
         }
+
+        var initialCache: [UUID: SearchIndex.PreparedDocument] = [:]
+        initialCache.reserveCapacity(self.manifest.documents.count)
+        for doc in self.manifest.documents {
+            initialCache[doc.id] = searchIndex.prepare(doc)
+        }
+        self.preparedSearchCache = initialCache
     }
 
     /// Default vault location inside the app's Documents directory.
@@ -82,38 +122,46 @@ public actor VaultStore {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultStoreError.emptyName }
         let folder = VaultFolder(name: trimmed, iconName: iconName)
-        manifest.folders.append(folder)
-        try persist()
-        return folder
+        return try mutateManifest { manifest in
+            manifest.folders.append(folder)
+            return folder
+        }
     }
 
     @discardableResult
     public func renameFolder(id: UUID, newName: String, iconName: String? = nil) throws -> VaultFolder {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultStoreError.emptyName }
-        guard let idx = manifest.folders.firstIndex(where: { $0.id == id }) else {
-            throw VaultStoreError.folderNotFound(id)
+        return try mutateManifest { manifest in
+            guard let idx = manifest.folders.firstIndex(where: { $0.id == id }) else {
+                throw VaultStoreError.folderNotFound(id)
+            }
+            manifest.folders[idx].name = trimmed
+            if let iconName {
+                manifest.folders[idx].iconName = iconName
+            }
+            manifest.folders[idx].updatedAt = Date()
+            return manifest.folders[idx]
         }
-        manifest.folders[idx].name = trimmed
-        if let iconName {
-            manifest.folders[idx].iconName = iconName
-        }
-        manifest.folders[idx].updatedAt = Date()
-        try persist()
-        return manifest.folders[idx]
     }
 
     /// Deletes a folder and moves any documents inside it to Unfiled (`folderID = nil`).
     public func deleteFolder(id: UUID) throws {
-        guard let idx = manifest.folders.firstIndex(where: { $0.id == id }) else {
-            throw VaultStoreError.folderNotFound(id)
+        var affectedDocs: [ScannedDocument] = []
+        try mutateManifest { manifest in
+            guard let idx = manifest.folders.firstIndex(where: { $0.id == id }) else {
+                throw VaultStoreError.folderNotFound(id)
+            }
+            manifest.folders.remove(at: idx)
+            for docIdx in manifest.documents.indices where manifest.documents[docIdx].folderID == id {
+                manifest.documents[docIdx].folderID = nil
+                manifest.documents[docIdx].updatedAt = Date()
+                affectedDocs.append(manifest.documents[docIdx])
+            }
         }
-        manifest.folders.remove(at: idx)
-        for docIdx in manifest.documents.indices where manifest.documents[docIdx].folderID == id {
-            manifest.documents[docIdx].folderID = nil
-            manifest.documents[docIdx].updatedAt = Date()
+        for doc in affectedDocs {
+            preparedSearchCache[doc.id] = searchIndex.prepare(doc)
         }
-        try persist()
     }
 
     // MARK: - Documents
@@ -171,30 +219,32 @@ public actor VaultStore {
 
         var pages: [ScannedPage] = []
         pages.reserveCapacity(pageImages.count)
-        for imageData in pageImages {
-            let page = ScannedPage(filter: defaultFilter)
-            let fileURL = docDir.appendingPathComponent(page.imageFileName, isDirectory: false)
-            try imageData.write(to: fileURL, options: .atomic)
-            pages.append(page)
-        }
-
-        let doc = ScannedDocument(
-            id: docID,
-            title: trimmed,
-            folderID: folderID,
-            tags: tags,
-            pages: pages,
-            notes: notes
-        )
-        manifest.documents.append(doc)
         do {
-            try persist()
+            for imageData in pageImages {
+                let page = ScannedPage(filter: defaultFilter)
+                let fileURL = try validatedImageURL(for: page, in: docID)
+                try Self.writeProtectedData(imageData, to: fileURL)
+                pages.append(page)
+            }
+
+            let doc = ScannedDocument(
+                id: docID,
+                title: trimmed,
+                folderID: folderID,
+                tags: tags,
+                pages: pages,
+                notes: notes
+            )
+            let saved = try mutateManifest { manifest in
+                manifest.documents.append(doc)
+                return doc
+            }
+            preparedSearchCache[saved.id] = searchIndex.prepare(saved)
+            return saved
         } catch {
-            manifest.documents.removeAll { $0.id == docID }
             try? fileManager.removeItem(at: docDir)
             throw error
         }
-        return doc
     }
 
     @discardableResult
@@ -204,50 +254,55 @@ public actor VaultStore {
         tags: [String]? = nil,
         notes: String? = nil
     ) throws -> ScannedDocument {
-        guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
-            throw VaultStoreError.documentNotFound(id)
-        }
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw VaultStoreError.emptyName }
-            manifest.documents[idx].title = trimmed
         }
-        if let tags {
-            manifest.documents[idx].tags = ScannedDocument.normalizeTags(tags)
+        let updated = try mutateManifest { manifest in
+            guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
+                throw VaultStoreError.documentNotFound(id)
+            }
+            if let title {
+                manifest.documents[idx].title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let tags {
+                manifest.documents[idx].tags = ScannedDocument.normalizeTags(tags)
+            }
+            if let notes {
+                manifest.documents[idx].notes = notes
+            }
+            manifest.documents[idx].updatedAt = Date()
+            return manifest.documents[idx]
         }
-        if let notes {
-            manifest.documents[idx].notes = notes
-        }
-        manifest.documents[idx].updatedAt = Date()
-        try persist()
-        return manifest.documents[idx]
+        preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+        return updated
     }
 
     @discardableResult
     public func moveDocument(id: UUID, toFolder folderID: UUID?) throws -> ScannedDocument {
-        guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
-            throw VaultStoreError.documentNotFound(id)
+        let updated = try mutateManifest { manifest in
+            guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
+                throw VaultStoreError.documentNotFound(id)
+            }
+            if let folderID, !manifest.folders.contains(where: { $0.id == folderID }) {
+                throw VaultStoreError.folderNotFound(folderID)
+            }
+            manifest.documents[idx].folderID = folderID
+            manifest.documents[idx].updatedAt = Date()
+            return manifest.documents[idx]
         }
-        if let folderID, !manifest.folders.contains(where: { $0.id == folderID }) {
-            throw VaultStoreError.folderNotFound(folderID)
-        }
-        manifest.documents[idx].folderID = folderID
-        manifest.documents[idx].updatedAt = Date()
-        try persist()
-        return manifest.documents[idx]
+        preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+        return updated
     }
 
     public func deleteDocument(id: UUID) throws {
-        guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
-            throw VaultStoreError.documentNotFound(id)
+        try mutateManifest { manifest in
+            guard let idx = manifest.documents.firstIndex(where: { $0.id == id }) else {
+                throw VaultStoreError.documentNotFound(id)
+            }
+            manifest.documents.remove(at: idx)
         }
-        let removed = manifest.documents.remove(at: idx)
-        do {
-            try persist()
-        } catch {
-            manifest.documents.insert(removed, at: idx)
-            throw error
-        }
+        preparedSearchCache.removeValue(forKey: id)
         let docDir = documentPagesDirectory(documentID: id)
         if fileManager.fileExists(atPath: docDir.path) {
             try? fileManager.removeItem(at: docDir)
@@ -262,21 +317,42 @@ public actor VaultStore {
         images: [Data],
         filter: DocumentFilter = .original
     ) throws -> ScannedDocument {
-        guard let idx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
+        guard manifest.documents.contains(where: { $0.id == documentID }) else {
             throw VaultStoreError.documentNotFound(documentID)
         }
         let docDir = documentPagesDirectory(documentID: documentID)
         try fileManager.createDirectory(at: docDir, withIntermediateDirectories: true)
 
-        for data in images {
-            let page = ScannedPage(filter: filter)
-            let url = docDir.appendingPathComponent(page.imageFileName, isDirectory: false)
-            try data.write(to: url, options: .atomic)
-            manifest.documents[idx].pages.append(page)
+        var newPages: [ScannedPage] = []
+        var writtenURLs: [URL] = []
+        newPages.reserveCapacity(images.count)
+        writtenURLs.reserveCapacity(images.count)
+
+        do {
+            for data in images {
+                let page = ScannedPage(filter: filter)
+                let url = try validatedImageURL(for: page, in: documentID)
+                try Self.writeProtectedData(data, to: url)
+                writtenURLs.append(url)
+                newPages.append(page)
+            }
+
+            let updated = try mutateManifest { manifest in
+                guard let idx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
+                    throw VaultStoreError.documentNotFound(documentID)
+                }
+                manifest.documents[idx].pages.append(contentsOf: newPages)
+                manifest.documents[idx].updatedAt = Date()
+                return manifest.documents[idx]
+            }
+            preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+            return updated
+        } catch {
+            for url in writtenURLs {
+                try? fileManager.removeItem(at: url)
+            }
+            throw error
         }
-        manifest.documents[idx].updatedAt = Date()
-        try persist()
-        return manifest.documents[idx]
     }
 
     @discardableResult
@@ -290,92 +366,124 @@ public actor VaultStore {
         ocrText: String? = nil,
         ocrBlocks: [OCRTextBlock]? = nil
     ) throws -> ScannedDocument {
-        guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
-            throw VaultStoreError.documentNotFound(documentID)
-        }
-        guard let pageIdx = manifest.documents[docIdx].pages.firstIndex(where: { $0.id == pageID }) else {
-            throw VaultStoreError.pageNotFound(pageID)
-        }
-        if let filter {
-            manifest.documents[docIdx].pages[pageIdx].filter = filter
-        }
-        if let cropRect {
-            manifest.documents[docIdx].pages[pageIdx].cropRect = cropRect
-        }
+        var resolvedQuadUpdate: PerspectiveQuad?? = nil
         if let perspectiveQuadUpdate = perspectiveQuad {
-            if let quad = perspectiveQuadUpdate, !quad.isFull {
-                manifest.documents[docIdx].pages[pageIdx].perspectiveQuad = quad.normalized()
+            if let quad = perspectiveQuadUpdate {
+                let normalized = quad.normalized()
+                guard normalized.isValid else {
+                    throw VaultStoreError.invalidPerspectiveQuad
+                }
+                resolvedQuadUpdate = .some(normalized.isFull ? nil : normalized)
             } else {
-                manifest.documents[docIdx].pages[pageIdx].perspectiveQuad = nil
+                resolvedQuadUpdate = .some(nil)
             }
         }
-        if let rotationQuarterTurns {
-            manifest.documents[docIdx].pages[pageIdx].rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4
-        }
-        if let ocrText {
-            manifest.documents[docIdx].pages[pageIdx].ocrText = ocrText
-            manifest.documents[docIdx].pages[pageIdx].ocrUpdatedAt = Date()
-        }
-        if let ocrBlocks {
-            manifest.documents[docIdx].pages[pageIdx].ocrBlocks = ocrBlocks
-            if ocrText == nil {
+
+        let updated = try mutateManifest { manifest in
+            guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
+                throw VaultStoreError.documentNotFound(documentID)
+            }
+            guard let pageIdx = manifest.documents[docIdx].pages.firstIndex(where: { $0.id == pageID }) else {
+                throw VaultStoreError.pageNotFound(pageID)
+            }
+            var geometryChanged = false
+
+            if let filter {
+                manifest.documents[docIdx].pages[pageIdx].filter = filter
+            }
+            if let cropRect {
+                if manifest.documents[docIdx].pages[pageIdx].cropRect != cropRect {
+                    geometryChanged = true
+                }
+                manifest.documents[docIdx].pages[pageIdx].cropRect = cropRect
+            }
+            if let resolvedQuadUpdate {
+                if manifest.documents[docIdx].pages[pageIdx].perspectiveQuad != resolvedQuadUpdate {
+                    geometryChanged = true
+                }
+                manifest.documents[docIdx].pages[pageIdx].perspectiveQuad = resolvedQuadUpdate
+            }
+            if let rotationQuarterTurns {
+                let normalizedTurns = ((rotationQuarterTurns % 4) + 4) % 4
+                if manifest.documents[docIdx].pages[pageIdx].rotationQuarterTurns != normalizedTurns {
+                    geometryChanged = true
+                }
+                manifest.documents[docIdx].pages[pageIdx].rotationQuarterTurns = normalizedTurns
+            }
+            if let ocrText {
+                manifest.documents[docIdx].pages[pageIdx].ocrText = ocrText
                 manifest.documents[docIdx].pages[pageIdx].ocrUpdatedAt = Date()
             }
+            if let ocrBlocks {
+                manifest.documents[docIdx].pages[pageIdx].ocrBlocks = ocrBlocks
+                if ocrText == nil {
+                    manifest.documents[docIdx].pages[pageIdx].ocrUpdatedAt = Date()
+                }
+            } else if geometryChanged {
+                // Geometry changed without refreshed OCR blocks; clear stale bounding boxes so
+                // searchable PDF export never overlays misaligned invisible text.
+                manifest.documents[docIdx].pages[pageIdx].ocrBlocks = []
+            }
+            manifest.documents[docIdx].updatedAt = Date()
+            return manifest.documents[docIdx]
         }
-        manifest.documents[docIdx].updatedAt = Date()
-        try persist()
-        return manifest.documents[docIdx]
+        preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+        return updated
     }
 
     @discardableResult
     public func reorderPages(documentID: UUID, orderedPageIDs: [UUID]) throws -> ScannedDocument {
-        guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
-            throw VaultStoreError.documentNotFound(documentID)
-        }
-        let currentPages = manifest.documents[docIdx].pages
-        let lookup = Dictionary(uniqueKeysWithValues: currentPages.map { ($0.id, $0) })
+        let updated = try mutateManifest { manifest in
+            guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
+                throw VaultStoreError.documentNotFound(documentID)
+            }
+            let currentPages = manifest.documents[docIdx].pages
+            let lookup = Dictionary(
+                currentPages.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
 
-        var reordered: [ScannedPage] = []
-        var used = Set<UUID>()
-        for id in orderedPageIDs {
-            if let page = lookup[id], used.insert(id).inserted {
+            var reordered: [ScannedPage] = []
+            var used = Set<UUID>()
+            for id in orderedPageIDs {
+                if let page = lookup[id], used.insert(id).inserted {
+                    reordered.append(page)
+                }
+            }
+            // Preserve any pages not explicitly referenced at the end.
+            for page in currentPages where !used.contains(page.id) {
                 reordered.append(page)
             }
-        }
-        // Preserve any pages not explicitly referenced at the end.
-        for page in currentPages where !used.contains(page.id) {
-            reordered.append(page)
-        }
 
-        manifest.documents[docIdx].pages = reordered
-        manifest.documents[docIdx].updatedAt = Date()
-        try persist()
-        return manifest.documents[docIdx]
+            manifest.documents[docIdx].pages = reordered
+            manifest.documents[docIdx].updatedAt = Date()
+            return manifest.documents[docIdx]
+        }
+        preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+        return updated
     }
 
     @discardableResult
     public func deletePage(documentID: UUID, pageID: UUID) throws -> ScannedDocument {
-        guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
-            throw VaultStoreError.documentNotFound(documentID)
+        var removedPage: ScannedPage?
+        let updated = try mutateManifest { manifest in
+            guard let docIdx = manifest.documents.firstIndex(where: { $0.id == documentID }) else {
+                throw VaultStoreError.documentNotFound(documentID)
+            }
+            guard let pageIdx = manifest.documents[docIdx].pages.firstIndex(where: { $0.id == pageID }) else {
+                throw VaultStoreError.pageNotFound(pageID)
+            }
+            removedPage = manifest.documents[docIdx].pages.remove(at: pageIdx)
+            manifest.documents[docIdx].updatedAt = Date()
+            return manifest.documents[docIdx]
         }
-        guard let pageIdx = manifest.documents[docIdx].pages.firstIndex(where: { $0.id == pageID }) else {
-            throw VaultStoreError.pageNotFound(pageID)
-        }
-        let removed = manifest.documents[docIdx].pages.remove(at: pageIdx)
-        let previousUpdatedAt = manifest.documents[docIdx].updatedAt
-        manifest.documents[docIdx].updatedAt = Date()
-        do {
-            try persist()
-        } catch {
-            manifest.documents[docIdx].pages.insert(removed, at: pageIdx)
-            manifest.documents[docIdx].updatedAt = previousUpdatedAt
-            throw error
-        }
-        let fileURL = imageURL(for: removed, in: documentID)
-        if fileManager.fileExists(atPath: fileURL.path) {
+        preparedSearchCache[updated.id] = searchIndex.prepare(updated)
+        if let removed = removedPage,
+           let fileURL = try? validatedImageURL(for: removed, in: documentID),
+           fileManager.fileExists(atPath: fileURL.path) {
             try? fileManager.removeItem(at: fileURL)
         }
-        return manifest.documents[docIdx]
+        return updated
     }
 
     // MARK: - Page Images & PDF Export Inputs
@@ -388,14 +496,25 @@ public actor VaultStore {
     }
 
     public static func safePageFileName(_ raw: String, fallbackPageID: UUID) -> String {
+        let fallback = "\(fallbackPageID.uuidString).jpg"
+        guard !raw.contains("\0"),
+              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return fallback
+        }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else {
-            return "\(fallbackPageID.uuidString).jpg"
+            return fallback
         }
         let base = (trimmed as NSString).lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if base.isEmpty || base == "." || base == ".." || base.contains("/") || base.contains("\\") {
-            return "\(fallbackPageID.uuidString).jpg"
+        if base.isEmpty
+            || base == "."
+            || base == ".."
+            || base.hasPrefix(".")
+            || base.contains("/")
+            || base.contains("\\")
+            || base.contains("\0") {
+            return fallback
         }
         return base
     }
@@ -407,25 +526,48 @@ public actor VaultStore {
         guard let page = doc.pages.first(where: { $0.id == pageID }) else {
             throw VaultStoreError.pageNotFound(pageID)
         }
-        let url = imageURL(for: page, in: documentID)
+        let url = try validatedImageURL(for: page, in: documentID)
         guard fileManager.fileExists(atPath: url.path) else {
             throw VaultStoreError.imageNotFound(url)
         }
         return try Data(contentsOf: url)
     }
 
+    /// Loads in-memory `PDFPageInput` values for all pages of `documentID`.
     public func pdfInputs(for documentID: UUID) throws -> [PDFPageInput] {
         guard let doc = document(id: documentID) else {
             throw VaultStoreError.documentNotFound(documentID)
         }
         return try doc.pages.map { page in
-            let url = imageURL(for: page, in: documentID)
+            let url = try validatedImageURL(for: page, in: documentID)
             guard fileManager.fileExists(atPath: url.path) else {
                 throw VaultStoreError.imageNotFound(url)
             }
             let data = try Data(contentsOf: url)
             return PDFPageInput(
                 imageData: data,
+                filter: page.filter,
+                cropRect: page.cropRect,
+                perspectiveQuad: page.perspectiveQuad,
+                rotationQuarterTurns: page.rotationQuarterTurns,
+                ocrBlocks: page.ocrBlocks
+            )
+        }
+    }
+
+    /// Returns file-backed `PDFPageInput` descriptors so `PDFGenerator` streams one page from disk
+    /// at a time inside an `autoreleasepool` without pre-loading all pages into RAM.
+    public func pdfStreamingInputs(for documentID: UUID) throws -> [PDFPageInput] {
+        guard let doc = document(id: documentID) else {
+            throw VaultStoreError.documentNotFound(documentID)
+        }
+        return try doc.pages.map { page in
+            let url = try validatedImageURL(for: page, in: documentID)
+            guard fileManager.fileExists(atPath: url.path) else {
+                throw VaultStoreError.imageNotFound(url)
+            }
+            return PDFPageInput(
+                imageURL: url,
                 filter: page.filter,
                 cropRect: page.cropRect,
                 perspectiveQuad: page.perspectiveQuad,
@@ -442,9 +584,12 @@ public actor VaultStore {
         folderFilter: FolderFilter = .all,
         requiredTag: String? = nil
     ) -> [SearchHit] {
-        searchIndex.search(
+        let preparedDocs = manifest.documents.map { doc in
+            preparedSearchCache[doc.id] ?? searchIndex.prepare(doc)
+        }
+        return searchIndex.search(
             query: query,
-            in: manifest.documents,
+            inPrepared: preparedDocs,
             folders: manifest.folders,
             folderFilter: folderFilter,
             requiredTag: requiredTag
@@ -457,8 +602,46 @@ public actor VaultStore {
         pagesRootURL.appendingPathComponent(documentID.uuidString, isDirectory: true)
     }
 
+    private func validatedImageURL(for page: ScannedPage, in documentID: UUID) throws -> URL {
+        let candidate = imageURL(for: page, in: documentID)
+        let resolvedPath = candidate.resolvingSymlinksInPath().path
+        let requiredPrefix = canonicalPagesRootPath.hasSuffix("/")
+            ? canonicalPagesRootPath
+            : canonicalPagesRootPath + "/"
+        guard resolvedPath.hasPrefix(requiredPrefix) else {
+            throw VaultStoreError.invalidPath(resolvedPath)
+        }
+        return candidate
+    }
+
+    private func mutateManifest<T>(_ body: (inout VaultManifest) throws -> T) throws -> T {
+        let snapshot = manifest
+        do {
+            let result = try body(&manifest)
+            try persist()
+            return result
+        } catch {
+            manifest = snapshot
+            throw error
+        }
+    }
+
     private func persist() throws {
         let data = try encoder.encode(manifest)
-        try data.write(to: manifestURL, options: .atomic)
+        // Rotate current valid manifest into rolling backup before atomic replacement.
+        if fileManager.fileExists(atPath: manifestURL.path),
+           let currentData = try? Data(contentsOf: manifestURL) {
+            try? Self.writeProtectedData(currentData, to: backupManifestURL)
+        }
+        try Self.writeProtectedData(data, to: manifestURL)
+    }
+
+    private static func writeProtectedData(_ data: Data, to url: URL) throws {
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        try data.write(to: url, options: options)
     }
 }

@@ -185,5 +185,126 @@ struct VaultStoreTests {
 
         #expect(VaultStore.safePageFileName("..", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
         #expect(VaultStore.safePageFileName("", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+        #expect(VaultStore.safePageFileName(".hidden", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+        #expect(VaultStore.safePageFileName("bad\0name.jpg", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+        #expect(VaultStore.safePageFileName("..\\..\\secret.jpg", fallbackPageID: pageID) == "\(pageID.uuidString).jpg")
+    }
+
+    @Test("Blocks symlink escape outside vault pages directory on read and streaming PDF export")
+    func blocksSymlinkEscapeOutsideVault() async throws {
+        let root = makeTempRoot()
+        let externalFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScanVaultExternalSecret-\(UUID().uuidString).txt")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: externalFile)
+        }
+        try Data("TOP-SECRET-OUTSIDE-VAULT".utf8).write(to: externalFile)
+
+        let store = try VaultStore(rootURL: root)
+        let sample = try TestImageFactory.makeColoredDocumentJPEG(width: 120, height: 160)
+        let doc = try await store.createDocument(title: "Symlink Test", pageImages: [sample])
+        let page = try #require(doc.pages.first)
+
+        // Positive: normal in-vault page reads cleanly and streaming input points inside vault.
+        let normalData = try await store.loadPageImageData(documentID: doc.id, pageID: page.id)
+        #expect(!normalData.isEmpty)
+        let streamingInputs = try await store.pdfStreamingInputs(for: doc.id)
+        #expect(streamingInputs.count == 1)
+        #expect(streamingInputs[0].imageURL != nil)
+
+        // Negative: replace stored page file with a symlink pointing outside the vault root.
+        let pageURL = await store.imageURL(for: page, in: doc.id)
+        try FileManager.default.removeItem(at: pageURL)
+        try FileManager.default.createSymbolicLink(at: pageURL, withDestinationURL: externalFile)
+
+        await #expect(throws: VaultStoreError.self) {
+            _ = try await store.loadPageImageData(documentID: doc.id, pageID: page.id)
+        }
+        await #expect(throws: VaultStoreError.self) {
+            _ = try await store.pdfStreamingInputs(for: doc.id)
+        }
+    }
+
+    @Test("Recovers automatically from corrupted vault.json using rolling backup and rejects unrecoverable corruption")
+    func manifestCorruptionRecoveryAndFailure() async throws {
+        let root = makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try VaultStore(rootURL: root)
+        let folder = try await store.createFolder(name: "Important")
+        let sample = try TestImageFactory.makeColoredDocumentJPEG(width: 100, height: 120)
+        let doc = try await store.createDocument(title: "Saved Receipt", folderID: folder.id, pageImages: [sample])
+        // Perform a second mutation so vault.json.bak contains the first persisted document.
+        _ = try await store.updateDocumentMetadata(id: doc.id, notes: "Updated note")
+
+        // Positive: corrupt primary vault.json; init should recover from vault.json.bak and quarantine corrupt file.
+        let manifestURL = root.appendingPathComponent("vault.json")
+        try Data("{corrupted-json".utf8).write(to: manifestURL)
+
+        let recoveredStore = try VaultStore(rootURL: root)
+        let recoveredDoc = await recoveredStore.document(id: doc.id)
+        #expect(recoveredDoc?.title == "Saved Receipt")
+        let rootEntries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(rootEntries.contains { $0.hasPrefix("vault.corrupted-") })
+
+        // Negative: corrupt both primary and backup -> throws corruptedManifest.
+        let backupURL = root.appendingPathComponent("vault.json.bak")
+        try Data("not-json".utf8).write(to: manifestURL)
+        try Data("also-not-json".utf8).write(to: backupURL)
+
+        #expect(throws: VaultStoreError.self) {
+            _ = try VaultStore(rootURL: root)
+        }
+    }
+
+    @Test("Rejects invalid perspective quads and clears stale OCR blocks on geometry changes")
+    func perspectiveValidationAndStaleOCRInvalidation() async throws {
+        let root = makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try VaultStore(rootURL: root)
+        let sample = try TestImageFactory.makeColoredDocumentJPEG(width: 160, height: 220)
+        let doc = try await store.createDocument(title: "Geometry Test", pageImages: [sample])
+        let pageID = doc.pages[0].id
+
+        let block = OCRTextBlock(
+            text: "SAMPLE LINE",
+            confidence: 0.99,
+            boundingBox: CGRect(x: 0.1, y: 0.8, width: 0.5, height: 0.08)
+        )
+        var updated = try await store.updatePage(
+            documentID: doc.id,
+            pageID: pageID,
+            ocrText: "SAMPLE LINE",
+            ocrBlocks: [block]
+        )
+        #expect(updated.pages[0].ocrBlocks.count == 1)
+
+        // Negative: degenerate quad must be rejected without modifying the stored page.
+        let degenerate = PerspectiveQuad(
+            topLeft: CGPoint(x: 0.5, y: 0.5),
+            topRight: CGPoint(x: 0.5, y: 0.5),
+            bottomRight: CGPoint(x: 0.5, y: 0.5),
+            bottomLeft: CGPoint(x: 0.5, y: 0.5)
+        )
+        await #expect(throws: VaultStoreError.self) {
+            _ = try await store.updatePage(
+                documentID: doc.id,
+                pageID: pageID,
+                perspectiveQuad: .some(degenerate)
+            )
+        }
+        #expect(await store.document(id: doc.id)?.pages[0].ocrBlocks.count == 1)
+
+        // Positive: rotating page clears stale ocrBlocks while keeping ocrText searchable.
+        updated = try await store.updatePage(
+            documentID: doc.id,
+            pageID: pageID,
+            rotationQuarterTurns: 1
+        )
+        #expect(updated.pages[0].rotationQuarterTurns == 1)
+        #expect(updated.pages[0].ocrBlocks.isEmpty)
+        #expect(updated.pages[0].ocrText == "SAMPLE LINE")
     }
 }

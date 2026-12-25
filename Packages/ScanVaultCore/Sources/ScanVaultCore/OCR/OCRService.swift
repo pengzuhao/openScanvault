@@ -85,17 +85,23 @@ public final class OCRService: Sendable {
         configuration: OCRConfiguration = .default
     ) async throws -> OCRResult {
         try await Task.detached(priority: .userInitiated) {
-            try Self.performRecognition(in: cgImage, configuration: configuration)
+            try Task.checkCancellation()
+            return try Self.performRecognition(in: cgImage, configuration: configuration)
         }.value
     }
 
     /// Runs offline text recognition on encoded image `Data`.
+    /// Performs image decoding off the caller's executor (safe to call from `@MainActor`).
     public func recognizeText(
         in imageData: Data,
         configuration: OCRConfiguration = .default
     ) async throws -> OCRResult {
-        let cgImage = try ImageCodec.decodeCGImage(from: imageData)
-        return try await recognizeText(in: cgImage, configuration: configuration)
+        try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let cgImage = try ImageCodec.decodeCGImage(from: imageData)
+            try Task.checkCancellation()
+            return try Self.performRecognition(in: cgImage, configuration: configuration)
+        }.value
     }
 
     /// Returns the list of languages supported by Vision on the current device/OS.
@@ -111,16 +117,22 @@ public final class OCRService: Sendable {
         in cgImage: CGImage,
         configuration: OCRConfiguration
     ) throws -> OCRResult {
+        guard cgImage.width >= 2, cgImage.height >= 2 else {
+            return OCRResult(fullText: "", lines: [], recognizedLanguages: configuration.languages)
+        }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = configuration.recognitionLevel.visionLevel
         request.usesLanguageCorrection = configuration.usesLanguageCorrection
 
+        let requestedLanguages = configuration.languages.isEmpty
+            ? OCRConfiguration.default.languages
+            : configuration.languages
         let supported = (try? request.supportedRecognitionLanguages()) ?? []
         if !supported.isEmpty {
-            let filtered = configuration.languages.filter { supported.contains($0) }
-            request.recognitionLanguages = filtered.isEmpty ? configuration.languages : filtered
+            let filtered = requestedLanguages.filter { supported.contains($0) }
+            request.recognitionLanguages = filtered.isEmpty ? requestedLanguages : filtered
         } else {
-            request.recognitionLanguages = configuration.languages
+            request.recognitionLanguages = requestedLanguages
         }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])

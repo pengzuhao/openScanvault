@@ -78,4 +78,45 @@ struct SearchIndexTests {
         let allHits = await store.search(query: "   ")
         #expect(allHits.count == 2)
     }
+
+    @Test("Handles CJK OCR line breaks, punctuation delimiters, duplicate tokens, and duplicate folder IDs safely")
+    func cjkLineBreaksDelimitersAndDuplicateSafety() {
+        let index = SearchIndex()
+        let dupFolderID = UUID()
+        let folders = [
+            VaultFolder(id: dupFolderID, name: "财务票据"),
+            VaultFolder(id: dupFolderID, name: "Duplicate Folder")
+        ]
+
+        let page = ScannedPage(ocrText: "增值税电子普通\n发票 总额 880.00 元")
+        let doc = ScannedDocument(
+            title: "差旅报销单",
+            folderID: dupFolderID,
+            tags: ["invoice", "报销"],
+            pages: [page]
+        )
+
+        // Positive: CJK token matches across OCR newline, punctuation delimiters split cleanly, duplicate folder IDs don't crash.
+        let hits = index.search(query: "普通发票、报销, invoice", in: [doc], folders: folders)
+        #expect(hits.count == 1)
+        #expect(hits[0].matchedFields.contains(.ocrText))
+        #expect(hits[0].matchedFields.contains(.tag))
+        #expect(hits[0].snippet != nil)
+
+        // Positive: duplicate query tokens do not inflate score.
+        let singleHits = index.search(query: "invoice", in: [doc], folders: folders)
+        let repeatedHits = index.search(query: "invoice invoice invoice", in: [doc], folders: folders)
+        #expect(singleHits.count == 1)
+        #expect(repeatedHits.count == 1)
+        #expect(singleHits[0].score == repeatedHits[0].score)
+
+        // Negative: unmatched token causes AND-query to return zero hits.
+        let missHits = index.search(query: "普通发票 不存在关键词", in: [doc], folders: folders)
+        #expect(missHits.isEmpty)
+
+        // Negative: delimiter-only query behaves like empty query with score 0.
+        let delimiterOnlyHits = index.search(query: " , 、 ; ", in: [doc], folders: folders)
+        #expect(delimiterOnlyHits.count == 1)
+        #expect(delimiterOnlyHits[0].score == 0)
+    }
 }

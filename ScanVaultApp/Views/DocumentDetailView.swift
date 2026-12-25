@@ -228,6 +228,7 @@ struct DocumentDetailView: View {
                     document = updated
                     viewModel.showStatus("Added \(images.count) page(s)")
                 }
+                viewModel.endLoading()
             }
         }
         .confirmationDialog(
@@ -282,12 +283,22 @@ struct DocumentDetailView: View {
                 document = updated
             }
         }
-        .sheet(isPresented: Binding(
-            get: { exportedPDFURL != nil },
-            set: { if !$0 { exportedPDFURL = nil } }
-        )) {
+        .sheet(
+            isPresented: Binding(
+                get: { exportedPDFURL != nil },
+                set: { isPresented in
+                    if !isPresented, let url = exportedPDFURL {
+                        exportedPDFURL = nil
+                        viewModel.cleanupExportedPDF(at: url)
+                    }
+                }
+            )
+        ) {
             if let url = exportedPDFURL {
-                ShareSheetView(items: [url])
+                ShareSheetView(items: [url]) {
+                    exportedPDFURL = nil
+                    viewModel.cleanupExportedPDF(at: url)
+                }
             }
         }
         .fullScreenCover(isPresented: $showingCamera) {
@@ -334,6 +345,7 @@ struct DocumentDetailView: View {
     }
 
     private func movePages(from source: IndexSet, to destination: Int) {
+        let previousPages = document.pages
         var reordered = document.pages
         reordered.move(fromOffsets: source, toOffset: destination)
         document.pages = reordered
@@ -341,6 +353,8 @@ struct DocumentDetailView: View {
         Task {
             if let updated = await viewModel.reorderPages(documentID: document.id, orderedPageIDs: ids) {
                 document = updated
+            } else {
+                document.pages = previousPages
             }
         }
     }

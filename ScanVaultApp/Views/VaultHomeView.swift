@@ -60,7 +60,7 @@ struct VaultHomeView: View {
                 prompt: "Search titles, tags, or OCR text"
             )
             .onChange(of: viewModel.searchQuery) { _, _ in
-                Task { await viewModel.refresh() }
+                Task { await viewModel.refreshSearch() }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
@@ -151,6 +151,7 @@ struct VaultHomeView: View {
                         viewModel.showStatus("Saved \(doc.pageCount) page(s)")
                         navigationPath.append(doc)
                     }
+                    viewModel.endLoading()
                 }
             }
             .confirmationDialog(

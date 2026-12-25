@@ -49,6 +49,19 @@ public struct PerspectiveQuad: Codable, Equatable, Hashable, Sendable {
         self.bottomLeft = Self.clamp(bottomLeft, fallback: CGPoint(x: 0, y: 1))
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case topLeft, topRight, bottomRight, bottomLeft
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let tl = try container.decode(CGPoint.self, forKey: .topLeft)
+        let tr = try container.decode(CGPoint.self, forKey: .topRight)
+        let br = try container.decode(CGPoint.self, forKey: .bottomRight)
+        let bl = try container.decode(CGPoint.self, forKey: .bottomLeft)
+        self.init(topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl)
+    }
+
     public var points: [CGPoint] {
         [topLeft, topRight, bottomRight, bottomLeft]
     }
@@ -169,9 +182,19 @@ public struct PerspectiveQuad: Codable, Equatable, Hashable, Sendable {
         bottomRight: CGPoint,
         bottomLeft: CGPoint
     ) {
+        guard !extent.isEmpty,
+              !extent.isInfinite,
+              extent.origin.x.isFinite,
+              extent.origin.y.isFinite,
+              extent.width.isFinite,
+              extent.height.isFinite,
+              extent.width > 0,
+              extent.height > 0 else {
+            return (.zero, .zero, .zero, .zero)
+        }
         func mapPoint(_ pt: CGPoint) -> CGPoint {
-            let nx = min(max(pt.x, 0), 1)
-            let ny = min(max(pt.y, 0), 1)
+            let nx = pt.x.isFinite ? min(max(pt.x, 0), 1) : 0
+            let ny = pt.y.isFinite ? min(max(pt.y, 0), 1) : 0
             let x = extent.origin.x + nx * extent.width
             // Flip Y from top-left UI space to bottom-left CoreImage space.
             let y = extent.origin.y + (1.0 - ny) * extent.height

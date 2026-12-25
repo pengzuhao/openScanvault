@@ -21,11 +21,16 @@ public struct PerspectiveDetectionConfiguration: Sendable {
         minimumSize: Float = 0.15,
         maximumObservations: Int = 5
     ) {
-        self.minimumConfidence = min(max(minimumConfidence, 0), 1)
-        self.minimumAspectRatio = min(max(minimumAspectRatio, 0.05), 1)
-        self.maximumAspectRatio = min(max(maximumAspectRatio, self.minimumAspectRatio), 1)
-        self.quadratureTolerance = min(max(quadratureTolerance, 0), 45)
-        self.minimumSize = min(max(minimumSize, 0.05), 1)
+        let safeConf = minimumConfidence.isFinite ? minimumConfidence : 0.5
+        let safeMinAR = minimumAspectRatio.isFinite ? minimumAspectRatio : 0.25
+        let safeMaxAR = maximumAspectRatio.isFinite ? maximumAspectRatio : 1.0
+        let safeQuadTol = quadratureTolerance.isFinite ? quadratureTolerance : 45.0
+        let safeMinSize = minimumSize.isFinite ? minimumSize : 0.15
+        self.minimumConfidence = min(max(safeConf, 0), 1)
+        self.minimumAspectRatio = min(max(safeMinAR, 0.05), 1)
+        self.maximumAspectRatio = min(max(safeMaxAR, self.minimumAspectRatio), 1)
+        self.quadratureTolerance = min(max(safeQuadTol, 0), 45)
+        self.minimumSize = min(max(safeMinSize, 0.05), 1)
         self.maximumObservations = max(1, maximumObservations)
     }
 }
@@ -45,12 +50,17 @@ public final class PerspectiveDetector: Sendable {
     }
 
     /// Detects the most prominent document quadrilateral in encoded image `Data`.
+    /// Performs image decoding off the caller's executor (safe to call from `@MainActor`).
     public func detectQuad(
         in imageData: Data,
         configuration: PerspectiveDetectionConfiguration = .default
     ) async throws -> PerspectiveQuad? {
-        let cgImage = try ImageCodec.decodeCGImage(from: imageData)
-        return try await detectQuad(in: cgImage, configuration: configuration)
+        try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let cgImage = try ImageCodec.decodeCGImage(from: imageData)
+            try Task.checkCancellation()
+            return try Self.detectQuadSync(in: cgImage, configuration: configuration)
+        }.value
     }
 
     /// Synchronous Vision rectangle detection helper suitable for detached background tasks.
@@ -58,6 +68,9 @@ public final class PerspectiveDetector: Sendable {
         in cgImage: CGImage,
         configuration: PerspectiveDetectionConfiguration = .default
     ) throws -> PerspectiveQuad? {
+        guard cgImage.width >= 2, cgImage.height >= 2 else {
+            return nil
+        }
         let request = VNDetectRectanglesRequest()
         request.minimumConfidence = configuration.minimumConfidence
         request.minimumAspectRatio = configuration.minimumAspectRatio

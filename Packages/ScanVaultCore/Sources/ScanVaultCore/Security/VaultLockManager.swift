@@ -138,17 +138,17 @@ public final class VaultLockManager {
     public private(set) var isAuthenticating: Bool = false
     /// Detected device authentication capability.
     public private(set) var biometryKind: VaultBiometryKind
+    /// Cached device authentication capability (updated on init and `refreshBiometryAvailability()`).
+    public private(set) var isAuthenticationAvailable: Bool
+    /// Monotonic counter incremented on every lock event (background / `lockNow()` / enabling lock)
+    /// to invalidate any stale in-flight authentication attempts and prevent overlay re-prompt loops.
+    public private(set) var lockGeneration: UInt64 = 0
     /// Human-readable error message from the most recent failed authentication attempt.
     public var lastError: String?
 
     /// True when the app-switcher blur cover should obscure sensitive document content.
     public var shouldShowPrivacyOverlay: Bool {
         isPrivacyCoverVisible && (isLockEnabled || blurInAppSwitcher)
-    }
-
-    /// True when biometric or passcode authentication is supported on the current device.
-    public var isAuthenticationAvailable: Bool {
-        authenticator.canAuthenticate()
     }
 
     public init(
@@ -174,37 +174,47 @@ public final class VaultLockManager {
         // Cold launch starts locked whenever vault lock is enabled.
         self.isLocked = savedLockEnabled
         self.biometryKind = authenticator.biometryKind()
+        self.isAuthenticationAvailable = authenticator.canAuthenticate()
     }
 
     /// Re-queries device biometry / passcode availability.
     public func refreshBiometryAvailability() {
         biometryKind = authenticator.biometryKind()
+        isAuthenticationAvailable = authenticator.canAuthenticate()
     }
 
     /// Enables or disables Face ID / Passcode vault lock and persists the preference.
     /// When `requireAuthentication` is `true`, prompts the user before applying the change.
     @discardableResult
     public func setLockEnabled(_ enabled: Bool, requireAuthentication: Bool = false) async -> Bool {
+        guard !isAuthenticating else { return false }
         lastError = nil
         refreshBiometryAvailability()
 
-        if enabled && !authenticator.canAuthenticate() {
+        if enabled && !isAuthenticationAvailable {
             lastError = VaultAuthenticationError.unavailable.localizedDescription
             return false
         }
 
+        let generationBeforeAuth = lockGeneration
         if requireAuthentication {
             let reason = enabled
                 ? "Authenticate to enable ScanVault biometric lock."
                 : "Authenticate to disable ScanVault biometric lock."
             let authenticated = await performAuthentication(reason: reason)
             guard authenticated else { return false }
+            // Abort disabling lock if the app was backgrounded or explicitly locked mid-authentication.
+            if !enabled && lockGeneration != generationBeforeAuth {
+                return false
+            }
         }
 
         isLockEnabled = enabled
         userDefaults.set(enabled, forKey: lockEnabledKey)
         if !enabled {
             isLocked = false
+        } else {
+            lockGeneration &+= 1
         }
         return true
     }
@@ -218,6 +228,7 @@ public final class VaultLockManager {
     /// Immediately locks the vault if vault lock is enabled.
     public func lockNow() {
         guard isLockEnabled else { return }
+        lockGeneration &+= 1
         isLocked = true
         lastError = nil
     }
@@ -232,6 +243,7 @@ public final class VaultLockManager {
         case .background:
             isPrivacyCoverVisible = true
             if isLockEnabled {
+                lockGeneration &+= 1
                 isLocked = true
                 lastError = nil
             }
@@ -248,12 +260,19 @@ public final class VaultLockManager {
         }
         guard !isAuthenticating else { return false }
 
+        refreshBiometryAvailability()
+        let generationBeforeAuth = lockGeneration
         let succeeded = await performAuthentication(reason: reason)
         if succeeded {
+            // Only unlock if the vault was not re-locked (e.g. backgrounded or lockNow) while auth was in flight.
+            guard isLockEnabled, lockGeneration == generationBeforeAuth else {
+                return false
+            }
             isLocked = false
             lastError = nil
+            return true
         }
-        return succeeded
+        return false
     }
 
     private func performAuthentication(reason: String) async -> Bool {

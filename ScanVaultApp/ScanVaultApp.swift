@@ -10,9 +10,12 @@ struct ScanVaultApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                VaultHomeView(viewModel: viewModel, lockManager: lockManager)
-                    .blur(radius: (lockManager.isLocked || lockManager.shouldShowPrivacyOverlay) ? 20 : 0)
-                    .allowsHitTesting(!lockManager.isLocked && !lockManager.shouldShowPrivacyOverlay)
+                if !lockManager.isLocked {
+                    VaultHomeView(viewModel: viewModel, lockManager: lockManager)
+                        .blur(radius: lockManager.shouldShowPrivacyOverlay ? 20 : 0)
+                        .allowsHitTesting(!lockManager.shouldShowPrivacyOverlay)
+                        .accessibilityHidden(lockManager.shouldShowPrivacyOverlay)
+                }
 
                 if lockManager.shouldShowPrivacyOverlay && !lockManager.isLocked {
                     VaultPrivacyBlurOverlayView()
@@ -29,6 +32,9 @@ struct ScanVaultApp: App {
             }
             .animation(.easeInOut(duration: 0.18), value: lockManager.isLocked)
             .animation(.easeInOut(duration: 0.15), value: lockManager.shouldShowPrivacyOverlay)
+            .task {
+                viewModel.cleanupStaleExports()
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 lockManager.handleScenePhaseChange(mapScenePhase(newPhase))
             }

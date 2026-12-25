@@ -20,13 +20,26 @@ public enum DocumentEnhancerError: Error, LocalizedError, Sendable {
 /// Pure CoreImage document enhancement pipeline supporting 4-corner perspective correction,
 /// crop, rotation, and offline document filters (original, crisp B&W, grayscale, contrast boost).
 public final class DocumentEnhancer: @unchecked Sendable {
+    private static let maxRenderedDimension: CGFloat = 8192
+
     private let context: CIContext
+    private let fallbackSoftwareContext: CIContext?
 
     public init(context: CIContext? = nil) {
-        self.context = context ?? CIContext(options: [
-            .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
-            .cacheIntermediates: false
-        ])
+        if let context {
+            self.context = context
+            self.fallbackSoftwareContext = nil
+        } else {
+            self.context = CIContext(options: [
+                .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
+                .cacheIntermediates: false
+            ])
+            self.fallbackSoftwareContext = CIContext(options: [
+                .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
+                .cacheIntermediates: false,
+                .useSoftwareRenderer: true
+            ])
+        }
     }
 
     /// Applies 4-corner CoreImage `CIPerspectiveCorrection` to a `CGImage`.
@@ -34,14 +47,12 @@ public final class DocumentEnhancer: @unchecked Sendable {
         _ cgImage: CGImage,
         quad: PerspectiveQuad
     ) throws -> CGImage {
+        guard cgImage.width > 0, cgImage.height > 0 else {
+            throw DocumentEnhancerError.emptyImage
+        }
         let ciInput = CIImage(cgImage: cgImage)
         let corrected = try applyPerspectiveCorrection(to: ciInput, quad: quad)
-        let extent = corrected.extent.integral
-        guard !extent.isEmpty,
-              let output = context.createCGImage(corrected, from: extent) else {
-            throw DocumentEnhancerError.renderFailed
-        }
-        return output
+        return try renderCGImage(corrected)
     }
 
     /// Applies 4-corner CoreImage `CIPerspectiveCorrection` to encoded image `Data`, returning JPEG data.
@@ -60,7 +71,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
         to image: CIImage,
         quad: PerspectiveQuad
     ) throws -> CIImage {
-        guard !image.extent.isEmpty else {
+        guard isValidFiniteExtent(image.extent) else {
             throw DocumentEnhancerError.emptyImage
         }
 
@@ -81,10 +92,18 @@ public final class DocumentEnhancer: @unchecked Sendable {
         filter.bottomRight = corners.bottomRight
         filter.bottomLeft = corners.bottomLeft
 
-        guard let output = filter.outputImage, !output.extent.isEmpty else {
+        guard var output = filter.outputImage, isValidFiniteExtent(output.extent) else {
             throw DocumentEnhancerError.renderFailed
         }
-        return normalizeOrigin(output)
+        output = normalizeOrigin(output)
+
+        // Cap extreme perspective-warped dimensions to prevent GPU texture failure / iOS Jetsam OOM.
+        let longest = max(output.extent.width, output.extent.height)
+        if longest > Self.maxRenderedDimension {
+            let scale = Self.maxRenderedDimension / longest
+            output = normalizeOrigin(output.transformed(by: CGAffineTransform(scaleX: scale, y: scale)))
+        }
+        return output
     }
 
     /// Processes a `CGImage` by applying perspective correction, crop, clockwise 90-degree rotation, and enhancement filter.
@@ -95,6 +114,9 @@ public final class DocumentEnhancer: @unchecked Sendable {
         rotationQuarterTurns: Int = 0,
         perspectiveQuad: PerspectiveQuad? = nil
     ) throws -> CGImage {
+        guard cgImage.width > 0, cgImage.height > 0 else {
+            throw DocumentEnhancerError.emptyImage
+        }
         let ciInput = CIImage(cgImage: cgImage)
         let processedCI = try processCIImage(
             ciInput,
@@ -103,12 +125,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
             rotationQuarterTurns: rotationQuarterTurns,
             perspectiveQuad: perspectiveQuad
         )
-        let extent = processedCI.extent.integral
-        guard !extent.isEmpty,
-              let output = context.createCGImage(processedCI, from: extent) else {
-            throw DocumentEnhancerError.renderFailed
-        }
-        return output
+        return try renderCGImage(processedCI)
     }
 
     /// Convenience overload working directly on encoded image `Data` (returns JPEG data).
@@ -139,7 +156,7 @@ public final class DocumentEnhancer: @unchecked Sendable {
         rotationQuarterTurns: Int = 0,
         perspectiveQuad: PerspectiveQuad? = nil
     ) throws -> CIImage {
-        guard !input.extent.isEmpty else {
+        guard isValidFiniteExtent(input.extent) else {
             throw DocumentEnhancerError.emptyImage
         }
 
@@ -250,9 +267,39 @@ public final class DocumentEnhancer: @unchecked Sendable {
         return (sharpen.outputImage ?? controls.outputImage ?? image).cropped(to: image.extent)
     }
 
+    private func renderCGImage(_ image: CIImage) throws -> CGImage {
+        guard isValidFiniteExtent(image.extent) else {
+            throw DocumentEnhancerError.emptyImage
+        }
+        let extent = image.extent.integral
+        guard !extent.isEmpty, extent.width >= 1, extent.height >= 1 else {
+            throw DocumentEnhancerError.renderFailed
+        }
+        if let output = context.createCGImage(image, from: extent) {
+            return output
+        }
+        if let fallbackSoftwareContext,
+           let output = fallbackSoftwareContext.createCGImage(image, from: extent) {
+            return output
+        }
+        throw DocumentEnhancerError.renderFailed
+    }
+
+    private func isValidFiniteExtent(_ extent: CGRect) -> Bool {
+        !extent.isEmpty
+            && !extent.isNull
+            && !extent.isInfinite
+            && extent.origin.x.isFinite
+            && extent.origin.y.isFinite
+            && extent.width.isFinite
+            && extent.height.isFinite
+            && extent.width >= 1
+            && extent.height >= 1
+    }
+
     private func normalizeOrigin(_ image: CIImage) -> CIImage {
         let origin = image.extent.origin
-        if origin == .zero { return image }
+        if origin == .zero || !origin.x.isFinite || !origin.y.isFinite { return image }
         return image.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
     }
 }

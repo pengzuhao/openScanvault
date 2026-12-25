@@ -173,6 +173,43 @@ struct PDFGeneratorTests {
         #expect(extracted.contains("99420"))
     }
 
+    @Test("PDFGenerator sanitizes NaN/Inf options, rejects empty CGImages, and handles edge OCR bounding boxes")
+    func pdfOptionsSanitizationAndEdgeOCRBlocks() throws {
+        // Negative: non-finite options clamp to safe finite defaults; empty image list throws.
+        let opts = PDFExportOptions(
+            pageSize: .a4,
+            marginPoints: .nan,
+            jpegQuality: .infinity,
+            title: "Edge Cases"
+        )
+        #expect(opts.marginPoints == 18)
+        #expect(opts.jpegQuality == 0.85)
+
+        let generator = PDFGenerator()
+        #expect(throws: PDFGeneratorError.self) {
+            _ = try generator.generatePDF(from: [])
+        }
+        #expect(throws: Error.self) {
+            let missing = PDFPageInput(imageURL: URL(fileURLWithPath: "/nonexistent/scanvault-missing.jpg"))
+            _ = try generator.generatePDF(pages: [missing])
+        }
+
+        // Positive: generatePDF(from: [CGImage]) with boundary/zero-size OCR blocks emits a valid searchable PDF.
+        let white = makeSolidWhiteImage(width: 300, height: 400)
+        let edgeBlocks = [
+            OCRTextBlock(text: "BOUNDARY-OK", confidence: 1.0, boundingBox: CGRect(x: 1.0, y: 1.0, width: 0, height: 0)),
+            OCRTextBlock(text: "   ", confidence: 0.5, boundingBox: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05))
+        ]
+        let pdfData = try generator.generatePDF(
+            from: [white],
+            ocrBlocksPerPage: [edgeBlocks],
+            options: opts
+        )
+        let verified = try #require(PDFDocument(data: pdfData))
+        #expect(verified.pageCount == 1)
+        #expect((verified.string ?? "").contains("BOUNDARY-OK"))
+    }
+
     private func makeSolidWhiteImage(width: Int, height: Int) -> CGImage {
         let ctx = CGContext(
             data: nil,

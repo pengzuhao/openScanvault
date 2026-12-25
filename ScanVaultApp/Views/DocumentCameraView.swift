@@ -4,9 +4,9 @@ import VisionKit
 
 /// Native Apple document scanner with automatic edge detection & perspective correction.
 struct DocumentCameraView: UIViewControllerRepresentable {
-    let onComplete: ([Data]) -> Void
-    let onCancel: () -> Void
-    let onError: (Error) -> Void
+    let onComplete: @MainActor @Sendable ([Data]) -> Void
+    let onCancel: @MainActor @Sendable () -> Void
+    let onError: @MainActor @Sendable (Error) -> Void
 
     static var isSupported: Bool {
         VNDocumentCameraViewController.isSupported
@@ -25,14 +25,14 @@ struct DocumentCameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
 
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        let onComplete: ([Data]) -> Void
-        let onCancel: () -> Void
-        let onError: (Error) -> Void
+        let onComplete: @MainActor @Sendable ([Data]) -> Void
+        let onCancel: @MainActor @Sendable () -> Void
+        let onError: @MainActor @Sendable (Error) -> Void
 
         init(
-            onComplete: @escaping ([Data]) -> Void,
-            onCancel: @escaping () -> Void,
-            onError: @escaping (Error) -> Void
+            onComplete: @escaping @MainActor @Sendable ([Data]) -> Void,
+            onCancel: @escaping @MainActor @Sendable () -> Void,
+            onError: @escaping @MainActor @Sendable (Error) -> Void
         ) {
             self.onComplete = onComplete
             self.onCancel = onCancel
@@ -43,26 +43,36 @@ struct DocumentCameraView: UIViewControllerRepresentable {
             _ controller: VNDocumentCameraViewController,
             didFinishWith scan: VNDocumentCameraScan
         ) {
-            var images: [Data] = []
-            images.reserveCapacity(scan.pageCount)
-            for idx in 0..<scan.pageCount {
-                let image = scan.imageOfPage(at: idx)
-                if let jpeg = image.scanVaultJPEGData(compressionQuality: 0.9) {
-                    images.append(jpeg)
-                }
+            let pageImages: [UIImage] = (0..<scan.pageCount).map { scan.imageOfPage(at: $0) }
+            let onComplete = self.onComplete
+            Task { @MainActor in
+                let encoded = await Task.detached(priority: .userInitiated) {
+                    var images: [Data] = []
+                    images.reserveCapacity(pageImages.count)
+                    for image in pageImages {
+                        autoreleasepool {
+                            if let jpeg = image.scanVaultJPEGData(compressionQuality: 0.9) {
+                                images.append(jpeg)
+                            }
+                        }
+                    }
+                    return images
+                }.value
+                onComplete(encoded)
             }
-            onComplete(images)
         }
 
         func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            onCancel()
+            let onCancel = self.onCancel
+            Task { @MainActor in onCancel() }
         }
 
         func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFailWithError error: Error
         ) {
-            onError(error)
+            let onError = self.onError
+            Task { @MainActor in onError(error) }
         }
     }
 }

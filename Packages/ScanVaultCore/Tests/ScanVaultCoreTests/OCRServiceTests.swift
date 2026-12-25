@@ -26,4 +26,22 @@ struct OCRServiceTests {
         #expect(upper.contains("SCANVAULT") || upper.contains("RECEIPT"))
         #expect(upper.contains("2026"))
     }
+
+    @Test("OCRService and PerspectiveDetector handle tiny 1x1 images gracefully and reject invalid image bytes")
+    func tinyImageAndInvalidDataGuards() async throws {
+        let tiny = TestImageFactory.makeColoredDocumentImage(width: 1, height: 1)
+        let ocrResult = try await OCRService().recognizeText(in: tiny)
+        #expect(ocrResult.fullText.isEmpty)
+        #expect(ocrResult.lines.isEmpty)
+
+        let detected = try await PerspectiveDetector().detectQuad(in: tiny)
+        #expect(detected == nil)
+
+        await #expect(throws: ImageCodecError.self) {
+            _ = try await OCRService().recognizeText(in: Data())
+        }
+        await #expect(throws: ImageCodecError.self) {
+            _ = try await PerspectiveDetector().detectQuad(in: Data())
+        }
+    }
 }

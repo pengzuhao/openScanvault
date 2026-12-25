@@ -154,4 +154,77 @@ struct VaultLockManagerTests {
         #expect(!manager.isLockEnabled)
         #expect(!manager.isLocked)
     }
+
+    @Test("Rejects stale in-flight unlock when backgrounded or re-locked mid-authentication, and blocks concurrent auth calls")
+    func staleAuthenticationRaceAndConcurrentGuard() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        final class SuspendedVaultAuthenticator: VaultAuthenticating, @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Bool, Error>?
+            private(set) var callCount: Int = 0
+
+            func biometryKind() -> VaultBiometryKind { .faceID }
+            func canAuthenticate() -> Bool { true }
+
+            func authenticate(reason: String) async throws -> Bool {
+                try await withCheckedThrowingContinuation { cont in
+                    lock.lock()
+                    callCount += 1
+                    continuation = cont
+                    lock.unlock()
+                }
+            }
+
+            func resume(with result: Result<Bool, Error>) {
+                lock.lock()
+                let cont = continuation
+                continuation = nil
+                lock.unlock()
+                cont?.resume(with: result)
+            }
+        }
+
+        let auth = SuspendedVaultAuthenticator()
+        let manager = VaultLockManager(authenticator: auth, userDefaults: defaults, keyPrefix: suite)
+        _ = await manager.setLockEnabled(true, requireAuthentication: false)
+        manager.lockNow()
+        #expect(manager.isLocked)
+
+        // Start unlock() which suspends in authenticate().
+        let unlockTask = Task { @MainActor in
+            await manager.unlock()
+        }
+        await Task.yield()
+        #expect(manager.isAuthenticating)
+
+        // Negative: concurrent unlock() and setLockEnabled(false) must be rejected while auth is in flight.
+        let concurrentUnlock = await manager.unlock()
+        let concurrentDisable = await manager.setLockEnabled(false, requireAuthentication: true)
+        #expect(!concurrentUnlock)
+        #expect(!concurrentDisable)
+        #expect(auth.callCount == 1)
+
+        // Negative: app transitions to .background while authentication is in flight; stale success MUST NOT unlock.
+        manager.handleScenePhaseChange(.background)
+        auth.resume(with: .success(true))
+        let staleResult = await unlockTask.value
+        #expect(!staleResult)
+        #expect(manager.isLocked)
+
+        // Positive: a fresh unlock after returning active (even across transient .inactive Face ID sheet) unlocks cleanly.
+        manager.handleScenePhaseChange(.active)
+        let freshTask = Task { @MainActor in
+            await manager.unlock()
+        }
+        await Task.yield()
+        manager.handleScenePhaseChange(.inactive) // iOS system biometric sheet
+        auth.resume(with: .success(true))
+        let freshResult = await freshTask.value
+        #expect(freshResult)
+        #expect(!manager.isLocked)
+        manager.handleScenePhaseChange(.active)
+        #expect(!manager.shouldShowPrivacyOverlay)
+    }
 }

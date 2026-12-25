@@ -58,6 +58,46 @@ struct PerspectiveCorrectionTests {
         #expect(!concave.isValid)
     }
 
+    @Test("Clamps out-of-range JSON values on Codable decode and guards infinite/zero extents and configs")
+    func codableSanitizationAndEdgeExtents() throws {
+        // Negative JSON inputs for CropRect, PerspectiveQuad, and OCRTextBlock are clamped during decode.
+        let badCropJSON = Data(#"{"x": -2.0, "y": 5.0, "width": 0.0, "height": -1.0}"#.utf8)
+        let decodedCrop = try JSONDecoder().decode(CropRect.self, from: badCropJSON)
+        #expect(decodedCrop.x == 0)
+        #expect(decodedCrop.y == 0.95)
+        #expect(decodedCrop.width >= 0.05)
+        #expect(decodedCrop.height >= 0.05)
+        #expect(decodedCrop.ciCropRect(in: .infinite) == .zero)
+        #expect(decodedCrop.ciCropRect(in: .zero) == .zero)
+
+        let badQuadJSON = Data(#"{"topLeft":[-1,-1],"topRight":[2,-1],"bottomRight":[2,2],"bottomLeft":[-1,2]}"#.utf8)
+        let decodedQuad = try JSONDecoder().decode(PerspectiveQuad.self, from: badQuadJSON)
+        #expect(decodedQuad == .full)
+        let infiniteCorners = decodedQuad.ciCorners(in: .infinite)
+        #expect(infiniteCorners.topLeft == .zero && infiniteCorners.bottomRight == .zero)
+
+        let badBlockJSON = Data(#"{"text":"Hi","confidence":9.5,"boundingBox":[[-0.5,1.5],[2.0,-3.0]]}"#.utf8)
+        let decodedBlock = try JSONDecoder().decode(OCRTextBlock.self, from: badBlockJSON)
+        #expect(decodedBlock.confidence == 1.0)
+        #expect(decodedBlock.boundingBox.origin.x == 0)
+        #expect(decodedBlock.boundingBox.origin.y == 1)
+        #expect(decodedBlock.boundingBox.size.width >= 0 && decodedBlock.boundingBox.size.height == 0)
+
+        // PerspectiveDetectionConfiguration sanitizes NaN/Inf.
+        let cfg = PerspectiveDetectionConfiguration(
+            minimumConfidence: .nan,
+            minimumAspectRatio: .infinity,
+            maximumAspectRatio: -.infinity,
+            quadratureTolerance: .nan,
+            minimumSize: .nan,
+            maximumObservations: 0
+        )
+        #expect(cfg.minimumConfidence == 0.5)
+        #expect(cfg.minimumAspectRatio == 0.25)
+        #expect(cfg.maximumAspectRatio == 1.0)
+        #expect(cfg.maximumObservations == 1)
+    }
+
     @Test("PerspectiveQuad.normalized() reorders scrambled corners into canonical clockwise top-left order")
     func quadNormalizationAndCoordinateMapping() {
         let scrambled = PerspectiveQuad(
